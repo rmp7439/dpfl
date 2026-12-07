@@ -63,6 +63,12 @@ def validate_privacy_history(acc_history, fit_metrics, num_rounds, num_clients):
     return records
 
 
+def create_privacy_engine(secure_mode=False):
+    """Never silently downgrade a requested secure execution."""
+    from opacus import PrivacyEngine
+    return PrivacyEngine(accountant="rdp", secure_mode=secure_mode)
+
+
 def derive_seed(base_seed: int, client_id: Union[int, str], server_round: int) -> int:
     """
     Derives a stable, process-independent integer seed in [0, 2**31 - 1]
@@ -174,14 +180,16 @@ class FlowerClient(fl.client.NumPyClient):
             
             warnings.filterwarnings("ignore", message="Full backward hook is firing when gradients are computed with respect to module outputs since no inputs require gradients.*")
             
-            privacy_engine = PrivacyEngine(accountant="rdp")
+            secure_mode = self.run_config.get("secure_rng", False)
+            privacy_engine = create_privacy_engine(secure_mode)
+            noise_kwargs = {} if secure_mode else {"noise_generator": gen}
             self.net, optimizer, train_loader = privacy_engine.make_private(
                 module=self.net,
                 optimizer=optimizer,
                 data_loader=train_loader,
                 noise_multiplier=self.run_config.get("noise_multiplier", 1.0),
                 max_grad_norm=self.run_config.get("max_grad_norm", 1.0),
-                noise_generator=gen,
+                **noise_kwargs,
             )
             dp_setup_time = time.time() - dp_setup_start
             
@@ -194,7 +202,7 @@ class FlowerClient(fl.client.NumPyClient):
             opt_class = type(optimizer).__name__
             
             out_dir = self.run_config.get("out_dir", "results/stage4")
-            if not os.path.exists(os.path.join(out_dir, "validation.json")):
+            if not secure_mode and not os.path.exists(os.path.join(out_dir, "validation.json")):
                 batch_x, batch_y = next(iter(train_loader))
                 actual_batch_size = len(batch_x)
                 optimizer.zero_grad()
@@ -216,7 +224,7 @@ class FlowerClient(fl.client.NumPyClient):
             epsilon = privacy_engine.accountant.get_epsilon(delta=1e-5)
             print(f"[Client {self.cid}] Opacus Accountant Epsilon: {epsilon:.4f}")
             
-            if not os.path.exists(os.path.join(out_dir, "validation.json")):
+            if not secure_mode and not os.path.exists(os.path.join(out_dir, "validation.json")):
                 os.makedirs(out_dir, exist_ok=True)
                 val_data = {
                     "grad_sample_present": grad_sample_valid,
@@ -461,10 +469,19 @@ def main():
     parser.add_argument("--rounds", type=int, help="Number of communication rounds (overrides config)")
     parser.add_argument("--output-dir", type=str, default=None, help="Output directory for results")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .npz or directory to resume from")
+    parser.add_argument("--secure-rng", action="store_true", help="Require Opacus secure randomness (requires torchcsprng)")
     args = parser.parse_args()
+    if args.secure_rng and not args.enable_dp:
+        parser.error("--secure-rng requires --enable-dp")
 
     if args.enable_dp and args.resume is not None:
         parser.error("Private checkpoint resume is disabled until cumulative privacy accounting and round state can be restored safely.")
+
+    if args.secure_rng:
+        try:
+            create_privacy_engine(True)
+        except (ImportError, RuntimeError, OSError) as exc:
+            parser.error(f"Secure RNG unavailable; refusing to fall back: {exc}")
 
     USE_DP = args.enable_dp
     
@@ -472,6 +489,7 @@ def main():
     run_config = deepcopy(FULL_CONFIG if args.full else SUBSET_CONFIG)
     run_config["out_dir"] = args.output_dir or ("results/stage4" if args.enable_dp else "results/stage3")
     run_config["seed"] = args.seed
+    run_config["secure_rng"] = args.secure_rng
         
     if args.sigma is not None:
         run_config["noise_multiplier"] = args.sigma
@@ -774,7 +792,8 @@ def main():
             "best_alpha": final_best_alpha,
             "initial_model_hash": initial_model_hash,
             "final_model_hash": final_model_hash,
-            "secure_rng": False,
+            "secure_rng": args.secure_rng,
+            "privacy_bound_status": "accountant_estimate_only",
             "client_details": round_stats[-1]["client_details"] if round_stats else {},
             "per_round_participation": strategy.participation_history,
             "runtime_seconds": runtime,
@@ -796,7 +815,7 @@ def main():
                 
         print("\n--- DP-SGD FINAL RESULTS ---")
         print(f"sigma={run_config.get('noise_multiplier', 1.0)}, C={run_config.get('max_grad_norm', 1.0)}")
-        print(f"Privacy Guarantee: epsilon={final_epsilon:.4f} (delta=1e-5, alpha={final_best_alpha})")
+        print(f"Accountant estimate: epsilon={final_epsilon:.4f} (delta=1e-5, alpha={final_best_alpha})")
         print(f"Final Aggregated Accuracy: {final_acc:.2f}%")
         print(f"Runtime: {runtime:.2f} seconds")
         print(f"Results saved to {out_dir}")
