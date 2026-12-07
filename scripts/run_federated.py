@@ -440,10 +440,7 @@ class CheckpointingFedAvg(fl.server.strategy.FedAvg):
                 })
             with open(os.path.join(ckpt_dir, f"round_{server_round}_stats.json"), "w") as f:
                 json.dump(client_stats, f)
-            if out_dir != "results/checkpoints":
-                os.makedirs("results/checkpoints", exist_ok=True)
-                with open(f"results/checkpoints/round_{server_round}_stats.json", "w") as f:
-                    json.dump(client_stats, f)
+            # Accounting records belong exclusively to this run's checkpoint directory.
                 
         return aggregated_parameters, aggregated_metrics
 
@@ -469,7 +466,10 @@ def main():
     parser.add_argument("--output-dir", type=str, default=None, help="Output directory for results")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .npz or directory to resume from")
     args = parser.parse_args()
-    
+
+    if args.enable_dp and args.resume is not None:
+        parser.error("Private checkpoint resume is disabled until cumulative privacy accounting and round state can be restored safely.")
+
     USE_DP = args.enable_dp
     
     from copy import deepcopy
