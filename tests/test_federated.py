@@ -2,6 +2,9 @@ import sys
 import os
 import unittest
 import json
+import io
+import tempfile
+from contextlib import redirect_stdout
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 from copy import deepcopy
@@ -60,7 +63,12 @@ class TestFederatedPipeline(unittest.TestCase):
         
         # Test DP fit step
         initial_params = [p.copy() for p in client.get_parameters(config={})]
-        new_params, num_samples, metrics = client.fit(initial_params, config={})
+        output = io.StringIO()
+        with redirect_stdout(output):
+            new_params, num_samples, metrics = client.fit(initial_params, config={})
+        self.assertNotIn('train_loss', metrics)
+        self.assertNotIn('train_accuracy', metrics)
+        self.assertNotIn('Train Epoch:', output.getvalue())
         self.assertEqual(num_samples, 20)
         self.assertEqual(metrics["sigma"], 1.5)
         self.assertEqual(metrics["C"], 2.0)
@@ -91,6 +99,14 @@ class TestFederatedPipeline(unittest.TestCase):
         stats = json.loads(agg_metrics["client_stats"])
         self.assertEqual(len(stats), 2)
         self.assertEqual(stats[0]["client_id"], "0")
+        self.assertNotIn("train_loss", agg_metrics)
+        self.assertTrue(all("train_loss" not in stat for stat in stats))
+
+    def test_nonprivate_training_metrics_preserved(self):
+        results = [(10, {"client_id": "0", "train_loss": 0.5}),
+                   (30, {"client_id": "1", "train_loss": 0.7})]
+        metrics = fit_metrics_aggregation_fn(results)
+        self.assertAlmostEqual(metrics["train_loss"], 0.65)
 
     def test_client_fn_factory(self):
         federated.CLIENT_INDICES = {0: list(range(10))}
@@ -163,8 +179,10 @@ class TestFederatedPipeline(unittest.TestCase):
         from scripts.run_federated import CheckpointingFedAvg
         from flwr.common import FitRes, Status, Code, ndarrays_to_parameters
         
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         strategy = CheckpointingFedAvg(
-            run_config={"num_clients": 3, "out_dir": "results/checkpoints_test"},
+            run_config={"num_clients": 3, "out_dir": tmp.name},
             min_fit_clients=3,
             min_available_clients=3
         )

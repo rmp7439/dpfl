@@ -5,7 +5,6 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if project_root not in sys.path: sys.path.insert(0, project_root)
 import torch
 import torch.nn as nn
-import torch.optim as optim
 from torch.utils.data import DataLoader
 import flwr as fl
 from flwr.common import Context
@@ -26,227 +25,46 @@ from src.model import SimpleCNN
 from scripts.train_baseline import get_data, train, test
 from src.data import dirichlet_split
 from opacus.accountants.analysis.rdp import compute_rdp, get_privacy_spent
-import hashlib
+import logging
+import warnings
 
-def derive_seed(base_seed: int, client_id: Union[int, str], server_round: int) -> int:
-    """
-    Derives a stable, process-independent integer seed in [0, 2**31 - 1]
-    from (base_seed, client_id, server_round) using SHA-256.
-    """
-    key = f"{base_seed}:{client_id}:{server_round}".encode("utf-8")
-    digest = hashlib.sha256(key).digest()
-    return int.from_bytes(digest[:4], byteorder="big") & 0x7FFFFFFF
+from src.privacy import validate_privacy_history, create_privacy_engine, read_rdp_steps
+from src.optimizers import build_local_optimizer
+from src.client import FlowerClient
+from src.artifacts import reserve_run_directory
+from functools import partial
+from src.evaluation import get_evaluate_fn
+from src.checkpoint import load_checkpoint_weights
+from src.strategy import CheckpointingFedAvg, fit_metrics_aggregation_fn, get_on_fit_config_fn
+from src.reproducibility import derive_seed, get_model_hash
 
-def get_model_hash(parameters_or_net: Union[nn.Module, List[np.ndarray], fl.common.Parameters]) -> str:
-    """Computes a deterministic SHA-256 hash over model parameters."""
-    hasher = hashlib.sha256()
-    if isinstance(parameters_or_net, nn.Module):
-        for name, param in sorted(parameters_or_net.state_dict().items()):
-            hasher.update(name.encode("utf-8"))
-            hasher.update(param.detach().cpu().numpy().tobytes())
-    elif isinstance(parameters_or_net, list):
-        for arr in parameters_or_net:
-            hasher.update(np.ascontiguousarray(arr).tobytes())
-    elif isinstance(parameters_or_net, fl.common.Parameters):
-        for arr in fl.common.parameters_to_ndarrays(parameters_or_net):
-            hasher.update(np.ascontiguousarray(arr).tobytes())
-    return hasher.hexdigest()
 
-def get_on_fit_config_fn(run_config: Dict):
-    def fit_config(server_round: int) -> Dict[str, fl.common.Scalar]:
-        cfg: Dict[str, fl.common.Scalar] = {
-            "server_round": int(server_round),
-            "seed": int(run_config.get("seed", 42)),
-            "local_epochs": int(run_config.get("local_epochs", 1)),
-            "batch_size": int(run_config.get("batch_size", 32)),
-        }
-        return cfg
-    return fit_config
+class KnownFlowerWarningFilter(logging.Filter):
+    def filter(self, record):
+        return not (
+            record.levelno == logging.WARNING
+            and "DEPRECATED FEATURE" in record.getMessage()
+            and "start_simulation()" in record.getMessage()
+        )
+
+
+def configure_console_logging(verbose=False):
+    """Reduce known noise, retaining unexpected warnings and errors."""
+    logger = logging.getLogger("flwr")
+    logger.propagate = False
+    if not verbose:
+        logger.addFilter(KnownFlowerWarningFilter())
+    else:
+        for item in list(logger.filters):
+            if isinstance(item, KnownFlowerWarningFilter):
+                logger.removeFilter(item)
+
 
 # Global data placeholders for simulation
 GLOBAL_TRAINSET = None
 GLOBAL_TESTSET = None
 CLIENT_INDICES = None
 USE_DP = False
-
-class FlowerClient(fl.client.NumPyClient):
-    def __init__(self, cid, net, train_data, test_loader, device, use_dp=False, run_config=None):
-        self.run_config = run_config or {}
-        self.cid = cid
-        self.net = net
-        if isinstance(train_data, DataLoader):
-            self.train_loader = train_data
-            self.client_dataset = getattr(train_data, "dataset", None)
-        else:
-            self.client_dataset = train_data
-            self.train_loader = None
-        self.test_loader = test_loader
-        self.device = device
-        self.use_dp = use_dp
-        self.setup_time = 0.0
-        
-    def get_parameters(self, config):
-        return [val.cpu().numpy() for _, val in self.net.state_dict().items()]
-        
-    def set_parameters(self, parameters):
-        params_dict = zip(self.net.state_dict().keys(), parameters)
-        state_dict = {k: torch.tensor(v) for k, v in params_dict}
-        self.net.load_state_dict(state_dict, strict=True)
-        
-    def fit(self, parameters, config):
-        import time
-        import random
-        start_fit = time.time()
-        
-        # 1. Deterministic per-client, per-round seed derivation
-        base_seed = int(config.get("seed", self.run_config.get("seed", 42)))
-        server_round = int(config.get("server_round", 1))
-        client_seed = derive_seed(base_seed, self.cid, server_round)
-        
-        random.seed(client_seed)
-        np.random.seed(client_seed)
-        torch.manual_seed(client_seed)
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(client_seed)
-        gen = torch.Generator()
-        gen.manual_seed(client_seed)
-        
-        self.set_parameters(parameters)
-        local_epochs = self.run_config.get("local_epochs", 1)
-        batch_size = self.run_config.get("batch_size", 32)
-        
-        if self.client_dataset is not None:
-            train_loader = DataLoader(
-                self.client_dataset,
-                batch_size=batch_size,
-                shuffle=True,
-                generator=gen
-            )
-        else:
-            train_loader = self.train_loader
-        
-        if self.use_dp:
-            dp_setup_start = time.time()
-            lr = self.run_config.get("dp_lr", 0.01)
-            opt_name = self.run_config.get("fed_optimizer", "SGD")
-            if opt_name == "SGD":
-                optimizer = optim.SGD(self.net.parameters(), lr=lr, momentum=0.9)
-            else:
-                optimizer = optim.Adam(self.net.parameters(), lr=lr)
-            
-            from opacus import PrivacyEngine
-            import warnings
-            
-            warnings.filterwarnings("ignore", message="Full backward hook is firing when gradients are computed with respect to module outputs since no inputs require gradients.*")
-            
-            privacy_engine = PrivacyEngine(accountant="rdp")
-            self.net, optimizer, train_loader = privacy_engine.make_private(
-                module=self.net,
-                optimizer=optimizer,
-                data_loader=train_loader,
-                noise_multiplier=self.run_config.get("noise_multiplier", 1.0),
-                max_grad_norm=self.run_config.get("max_grad_norm", 1.0),
-                noise_generator=gen,
-            )
-            dp_setup_time = time.time() - dp_setup_start
-            
-            actual_sample_rate = getattr(train_loader, "sample_rate", -1.0)
-            actual_steps = len(train_loader)
-            
-            grad_sample_valid = False
-            grad_shapes = {}
-            actual_batch_size = None
-            opt_class = type(optimizer).__name__
-            
-            out_dir = self.run_config.get("out_dir", "results/stage4")
-            if not os.path.exists(os.path.join(out_dir, "validation.json")):
-                batch_x, batch_y = next(iter(train_loader))
-                actual_batch_size = len(batch_x)
-                optimizer.zero_grad()
-                loss = torch.nn.CrossEntropyLoss()(self.net(batch_x.to(self.device)), batch_y.to(self.device))
-                loss.backward()
-                for name, param in self.net.named_parameters():
-                    if param.requires_grad and hasattr(param, "grad_sample"):
-                        grad_sample_valid = True
-                        grad_shapes[name] = list(param.grad_sample.shape)
-                optimizer.zero_grad()
-            
-            # Re-align generator to start cleanly for training epochs
-            gen.manual_seed(client_seed)
-            train_start = time.time()
-            total_loss = 0.0
-            for epoch in range(1, local_epochs + 1):
-                epoch_loss, _ = train(self.net, self.device, train_loader, optimizer, epoch)
-                total_loss += epoch_loss
-            train_time = time.time() - train_start
-            
-            avg_train_loss = total_loss / local_epochs if local_epochs > 0 else 0.0
-                
-            epsilon = privacy_engine.accountant.get_epsilon(delta=1e-5)
-            print(f"[Client {self.cid}] Opacus Accountant Epsilon: {epsilon:.4f}")
-            
-            if not os.path.exists(os.path.join(out_dir, "validation.json")):
-                os.makedirs(out_dir, exist_ok=True)
-                val_data = {
-                    "grad_sample_present": grad_sample_valid,
-                    "grad_sample_shapes": grad_shapes,
-                    "clipping_C": self.run_config.get("max_grad_norm", 1.0),
-                    "noise_sigma": self.run_config.get("noise_multiplier", 1.0),
-                    "actual_batch_size_probed": actual_batch_size,
-                    "optimizer_class": opt_class
-                }
-                with open(os.path.join(out_dir, "validation.json"), "w") as f:
-                    json.dump(val_data, f, indent=4)
-                    
-            metrics = {
-                "client_id": str(self.cid),
-                "sample_rate": float(actual_sample_rate),
-                "dp_steps": int(actual_steps * local_epochs),
-                "sigma": float(self.run_config.get("noise_multiplier", 1.0)),
-                "C": float(self.run_config.get("max_grad_norm", 1.0)),
-                "setup_time": self.setup_time,
-                "dp_setup_time": dp_setup_time,
-                "train_time": train_time,
-                "fit_total_time": time.time() - start_fit,
-                "train_loss": avg_train_loss
-            }
-            self.net = self.net._module
-        else:
-            lr = self.run_config.get("fed_lr", 0.01)
-            opt_name = self.run_config.get("fed_optimizer", "SGD")
-            if opt_name == "SGD":
-                optimizer = optim.SGD(self.net.parameters(), lr=lr)
-            else:
-                optimizer = optim.Adam(self.net.parameters(), lr=lr)
-                
-            train_start = time.time()
-            total_loss = 0.0
-            for epoch in range(1, local_epochs + 1):
-                epoch_loss, _ = train(self.net, self.device, train_loader, optimizer, epoch)
-                total_loss += epoch_loss
-            train_time = time.time() - train_start
-            
-            avg_train_loss = total_loss / local_epochs if local_epochs > 0 else 0.0
-            metrics = {
-                "client_id": str(self.cid),
-                "setup_time": self.setup_time,
-                "train_time": train_time,
-                "fit_total_time": time.time() - start_fit,
-                "train_loss": avg_train_loss
-            }
-                
-        dataset_len = len(self.client_dataset) if self.client_dataset is not None else len(self.train_loader.dataset)
-        return self.get_parameters(config={}), dataset_len, metrics
-
-
-        
-    def evaluate(self, parameters, config):
-        import time
-        start_eval = time.time()
-        self.set_parameters(parameters)
-        te_loss, acc = test(self.net, self.device, self.test_loader)
-        eval_time = time.time() - start_eval
-        return float(te_loss), len(self.test_loader.dataset), {"accuracy": acc, "eval_time": eval_time}
 
 def client_fn_factory(run_config):
     def client_fn(context: Context) -> fl.client.Client:
@@ -281,138 +99,6 @@ def client_fn_factory(run_config):
     return client_fn
 
 
-def fit_metrics_aggregation_fn(results: List[Tuple[int, Dict[str, fl.common.Scalar]]]) -> Dict[str, fl.common.Scalar]:
-    if not results or not results[0][1].get("client_id"):
-        return {}
-    results = sorted(results, key=lambda r: int(r[1].get("client_id", 0)))
-    client_stats = []
-    round_timings = []
-    for _, m in results:
-        client_stats.append({
-            "client_id": m["client_id"],
-            "sample_rate": m.get("sample_rate", 0),
-            "dp_steps": m.get("dp_steps", 0),
-            "sigma": m.get("sigma", 0),
-            "C": m.get("C", 0),
-            "train_loss": m.get("train_loss", 0.0)
-        })
-        round_timings.append({
-            "client_id": m["client_id"],
-            "setup_time": m.get("setup_time", 0),
-            "dp_setup_time": m.get("dp_setup_time", 0),
-            "train_time": m.get("train_time", 0),
-            "fit_total_time": m.get("fit_total_time", 0)
-        })
-    os.makedirs("results/profiling", exist_ok=True)
-    with open("results/profiling/timings.jsonl", "a") as f:
-        f.write(json.dumps({"type": "fit_metrics", "timings": round_timings}) + "\n")
-        
-    total_examples = sum([num_examples for num_examples, _ in results])
-    weighted_loss = sum([num_examples * m.get("train_loss", 0.0) for num_examples, m in results])
-    avg_train_loss = weighted_loss / total_examples if total_examples > 0 else 0.0
-    
-    return {"client_stats": json.dumps(client_stats), "train_loss": avg_train_loss}
-
-def get_evaluate_fn(testset, device, run_config):
-    """Return an evaluation function for server-side evaluation."""
-    def evaluate(
-        server_round: int,
-        parameters: fl.common.NDArrays,
-        config: Dict[str, fl.common.Scalar],
-    ):
-        import time
-        start_eval = time.time()
-        net = SimpleCNN().to(device)
-        params_dict = zip(net.state_dict().keys(), parameters)
-        state_dict = {k: torch.tensor(v) for k, v in params_dict}
-        net.load_state_dict(state_dict, strict=True)
-        
-        test_loader = DataLoader(testset, batch_size=run_config.get("batch_size", 32), shuffle=False)
-        loss, acc = test(net, device, test_loader)
-        
-        eval_time = time.time() - start_eval
-        os.makedirs("results/profiling", exist_ok=True)
-        with open("results/profiling/timings.jsonl", "a") as f:
-            f.write(json.dumps({"type": "evaluate_metrics", "timings": [eval_time]}) + "\n")
-            
-        return float(loss), {"accuracy": acc}
-    return evaluate
-
-class CheckpointingFedAvg(fl.server.strategy.FedAvg):
-    def __init__(self, run_config=None, *args, **kwargs):
-        if "on_fit_config_fn" not in kwargs or kwargs["on_fit_config_fn"] is None:
-            kwargs["on_fit_config_fn"] = get_on_fit_config_fn(run_config or {})
-        super().__init__(*args, **kwargs)
-        self.run_config = run_config or {}
-        self.participation_history = []
-        self.last_aggregated_parameters = None
-        
-    def aggregate_fit(self, server_round: int, results, failures):
-        expected_clients = self.run_config.get("num_clients", 5)
-        
-        if failures:
-            raise RuntimeError(f"Round {server_round} failed: {len(failures)} client(s) failed. Exiting to maintain exact client participation.")
-            
-        if len(results) != expected_clients:
-            raise RuntimeError(f"Round {server_round} failed: expected {expected_clients} clients, but got {len(results)}.")
-            
-        # Stabilize aggregation order: sort results deterministically by numeric client ID
-        def get_numeric_cid(res_tuple):
-            _, fit_res = res_tuple
-            if "client_id" not in fit_res.metrics:
-                raise ValueError("fit_res.metrics missing required 'client_id' field")
-            cid_val = fit_res.metrics["client_id"]
-            try:
-                return int(cid_val)
-            except (ValueError, TypeError):
-                raise ValueError(f"Invalid numeric client_id in metrics: {cid_val}")
-
-        results = sorted(results, key=get_numeric_cid)
-
-        expected_cids = [str(i) for i in range(expected_clients)]
-        received_cids = [str(fit_res.metrics["client_id"]) for _, fit_res in results if "client_id" in fit_res.metrics]
-                
-        self.participation_history.append({
-            "round": server_round,
-            "expected_clients": expected_cids,
-            "actual_clients": received_cids,
-            "num_success": len(results),
-            "num_failures": len(failures) if failures else 0
-        })
-                
-        if set(received_cids) != set(expected_cids):
-            raise RuntimeError(f"Round {server_round} failed: expected client IDs {set(expected_cids)}, got {set(received_cids)}")
-
-        aggregated_parameters, aggregated_metrics = super().aggregate_fit(server_round, results, failures)
-        
-        if aggregated_parameters is not None:
-            self.last_aggregated_parameters = aggregated_parameters
-            ndarrays = fl.common.parameters_to_ndarrays(aggregated_parameters)
-            out_dir = self.run_config.get("out_dir", "results/checkpoints")
-            ckpt_dir = os.path.join(out_dir, "checkpoints")
-            os.makedirs(ckpt_dir, exist_ok=True)
-            np.savez(os.path.join(ckpt_dir, f"round_{server_round}.npz"), *ndarrays)
-            
-            client_stats = []
-            for _, fit_res in results:
-                client_stats.append({
-                    "client_id": fit_res.metrics.get("client_id", ""),
-                    "sample_rate": fit_res.metrics.get("sample_rate", 0),
-                    "dp_steps": fit_res.metrics.get("dp_steps", 0),
-                    "sigma": fit_res.metrics.get("sigma", 0),
-                    "C": fit_res.metrics.get("C", 0),
-                    "train_loss": fit_res.metrics.get("train_loss", 0.0)
-                })
-            with open(os.path.join(ckpt_dir, f"round_{server_round}_stats.json"), "w") as f:
-                json.dump(client_stats, f)
-            if out_dir != "results/checkpoints":
-                os.makedirs("results/checkpoints", exist_ok=True)
-                with open(f"results/checkpoints/round_{server_round}_stats.json", "w") as f:
-                    json.dump(client_stats, f)
-                
-        return aggregated_parameters, aggregated_metrics
-
-
 def load_baseline_result(mode, seed):
     baseline_path = os.path.join("results", "stage2", f"baseline_{mode}_seed{seed}.json")
     if os.path.exists(baseline_path):
@@ -433,14 +119,42 @@ def main():
     parser.add_argument("--rounds", type=int, help="Number of communication rounds (overrides config)")
     parser.add_argument("--output-dir", type=str, default=None, help="Output directory for results")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .npz or directory to resume from")
+    parser.add_argument("--secure-rng", action="store_true", help="Require Opacus secure randomness (requires torchcsprng)")
+    parser.add_argument("--momentum", type=float, default=None, help="Shared SGD momentum for both private and non-private runs")
+    parser.add_argument("--verbose", action="store_true", help="Show known dependency warnings")
     args = parser.parse_args()
-    
+    configure_console_logging(args.verbose)
+    if args.momentum is not None and (not math.isfinite(args.momentum) or not 0 <= args.momentum < 1):
+        parser.error("--momentum must be in [0, 1)")
+    if args.secure_rng and not args.enable_dp:
+        parser.error("--secure-rng requires --enable-dp")
+
+    if args.enable_dp and args.resume is not None:
+        parser.error("Private checkpoint resume is disabled until cumulative privacy accounting and round state can be restored safely.")
+
+    if args.secure_rng:
+        try:
+            create_privacy_engine(True)
+        except (ImportError, RuntimeError, OSError) as exc:
+            parser.error(f"Secure RNG unavailable; refusing to fall back: {exc}")
+
     USE_DP = args.enable_dp
     
     from copy import deepcopy
     run_config = deepcopy(FULL_CONFIG if args.full else SUBSET_CONFIG)
-    run_config["out_dir"] = args.output_dir or ("results/stage4" if args.enable_dp else "results/stage3")
+    try:
+        run_config["out_dir"] = reserve_run_directory(args.output_dir, use_dp=args.enable_dp, seed=args.seed)
+    except FileExistsError as exc:
+        parser.error(str(exc))
+    run_config["profile_dir"] = None if args.secure_rng else run_config["out_dir"]
+    print(f"Experiment directory: {run_config['out_dir']}")
     run_config["seed"] = args.seed
+    run_config["secure_rng"] = args.secure_rng
+    run_config["verbose"] = args.verbose
+    if args.enable_dp and not args.secure_rng:
+        print("NOTICE: deterministic research mode; epsilon is an accountant estimate only.")
+    if args.momentum is not None:
+        run_config["fed_momentum"] = args.momentum
         
     if args.sigma is not None:
         run_config["noise_multiplier"] = args.sigma
@@ -495,16 +209,7 @@ def main():
     initial_parameters = None
     initial_model_hash = None
     if getattr(args, "resume", None):
-        ckpt_path = args.resume
-        if os.path.isdir(ckpt_path):
-            npz_files = [f for f in os.listdir(ckpt_path) if f.startswith("round_") and f.endswith(".npz")]
-            if not npz_files:
-                raise FileNotFoundError(f"No round_*.npz checkpoints found in {ckpt_path}")
-            npz_files.sort(key=lambda x: int(x.split("_")[1].split(".")[0]))
-            ckpt_path = os.path.join(ckpt_path, npz_files[-1])
-        print(f"Resuming from checkpoint: {ckpt_path}")
-        ckpt_data = np.load(ckpt_path)
-        initial_ndarrays = [ckpt_data[f] for f in ckpt_data.files]
+        initial_ndarrays = load_checkpoint_weights(args.resume)
         initial_parameters = fl.common.ndarrays_to_parameters(initial_ndarrays)
         initial_model_hash = get_model_hash(initial_ndarrays)
     else:
@@ -523,7 +228,7 @@ def main():
         min_fit_clients=num_clients,
         min_available_clients=num_clients,
         accept_failures=False,
-        fit_metrics_aggregation_fn=fit_metrics_aggregation_fn,
+        fit_metrics_aggregation_fn=partial(fit_metrics_aggregation_fn, out_dir=run_config["profile_dir"]),
         evaluate_fn=get_evaluate_fn(GLOBAL_TESTSET, device, run_config),
         on_fit_config_fn=get_on_fit_config_fn(run_config),
         initial_parameters=initial_parameters,
@@ -574,7 +279,7 @@ def main():
         final_acc = acc_history[-1] if acc_history else 0.0
         
     train_loss_history = []
-    if history.metrics_distributed_fit and "train_loss" in history.metrics_distributed_fit:
+    if not USE_DP and history.metrics_distributed_fit and "train_loss" in history.metrics_distributed_fit:
         train_loss_history = [loss for r, loss in history.metrics_distributed_fit["train_loss"] if r > 0]
         
     final_model_hash = None
@@ -584,7 +289,7 @@ def main():
 
     if not USE_DP:
         # Persistence for Stage 3
-        out_dir = args.output_dir or os.path.join("results", "stage3")
+        out_dir = run_config["out_dir"]
         os.makedirs(out_dir, exist_ok=True)
         prefix = f"federation_{mode}"
         
@@ -600,6 +305,7 @@ def main():
             "batch_size": run_config.get("batch_size", 32),
             "local_epochs": run_config.get("local_epochs", 1),
             "optimizer": run_config.get("fed_optimizer", "SGD"),
+            "momentum": run_config.get("fed_momentum", 0.0) if run_config.get("fed_optimizer", "SGD") == "SGD" else None,
             "learning_rate": run_config.get("fed_lr", 0.01),
             "number_of_communication_rounds": num_rounds,
             "samples_per_client": {k: len(v) for k, v in CLIENT_INDICES.items()},
@@ -651,24 +357,11 @@ def main():
         round_stats = []
         fit_metrics = history.metrics_distributed_fit.get("client_stats", [])
         
+        validated_records = validate_privacy_history(acc_history, fit_metrics, num_rounds, num_clients)
+
         for r_idx, acc in enumerate(acc_history):
             round_num = r_idx + 1
-            stats_str = None
-            for r, s in fit_metrics:
-                if r == round_num:
-                    stats_str = s
-                    break
-                    
-            if not stats_str:
-                # If flwr simulation history is missing client_stats, attempt to recover from checkpoint
-                chk_path = f"results/checkpoints/round_{round_num}_stats.json"
-                if os.path.exists(chk_path):
-                    with open(chk_path, "r") as f:
-                        client_stats = json.load(f)
-                else:
-                    continue
-            else:
-                client_stats = json.loads(stats_str)
+            client_stats = validated_records[round_num]
             round_epsilons = {}
             
             for c_stat in client_stats:
@@ -714,7 +407,7 @@ def main():
                 "global_epsilon": worst_eps,
                 "best_alpha": worst_alpha,
                 "test_acc": acc,
-                "train_loss": train_loss_history[r_idx] if r_idx < len(train_loss_history) else 0.0,
+                "train_loss": None,
                 "worst_client": worst_client,
                 "client_details": round_epsilons
             })
@@ -723,7 +416,7 @@ def main():
         final_best_alpha = round_stats[-1]["best_alpha"] if round_stats else 0
         total_steps = max(client_cumulative_steps.values()) if client_cumulative_steps else 0
         max_sample_rate = max([round_stats[-1]["client_details"][cid]["sample_rate"] for cid in client_cumulative_steps if cid in round_stats[-1]["client_details"]]) if round_stats else 0
-        out_dir = args.output_dir or "results/stage4"
+        out_dir = run_config["out_dir"]
         os.makedirs(out_dir, exist_ok=True)
         prefix = f"dp_{mode}"
         
@@ -737,10 +430,13 @@ def main():
             "C": run_config.get("max_grad_norm", 1.0),
             "delta": 1e-5,
             "sample_rate": max_sample_rate,
-            "total_dp_steps": total_steps,
+            "total_dp_steps": total_steps,  # Legacy compatibility: maximum per client
+            "max_client_dp_steps": total_steps,
+            "sum_client_dp_steps": sum(client_cumulative_steps.values()),
             "batch_size": run_config.get("batch_size", 32),
             "local_epochs": run_config.get("local_epochs", 1),
             "optimizer": run_config.get("fed_optimizer", "SGD"),
+            "momentum": run_config.get("fed_momentum", 0.0) if run_config.get("fed_optimizer", "SGD") == "SGD" else None,
             "learning_rate": run_config.get("dp_lr", 0.01),
             "model": "SimpleCNN",
             "device": str(device),
@@ -751,11 +447,13 @@ def main():
             "per_round_train_loss": train_loss_history,
             "final_test_accuracy": final_acc,
             "best_test_accuracy": max(acc_history) if acc_history else 0.0,
+            "training_metrics_released": False,
             "epsilon": final_epsilon,
             "best_alpha": final_best_alpha,
             "initial_model_hash": initial_model_hash,
             "final_model_hash": final_model_hash,
-            "secure_rng": False,
+            "secure_rng": args.secure_rng,
+            "privacy_bound_status": "accountant_estimate_only",
             "client_details": round_stats[-1]["client_details"] if round_stats else {},
             "per_round_participation": strategy.participation_history,
             "runtime_seconds": runtime,
@@ -777,7 +475,7 @@ def main():
                 
         print("\n--- DP-SGD FINAL RESULTS ---")
         print(f"sigma={run_config.get('noise_multiplier', 1.0)}, C={run_config.get('max_grad_norm', 1.0)}")
-        print(f"Privacy Guarantee: epsilon={final_epsilon:.4f} (delta=1e-5, alpha={final_best_alpha})")
+        print(f"Accountant estimate: epsilon={final_epsilon:.4f} (delta=1e-5, alpha={final_best_alpha})")
         print(f"Final Aggregated Accuracy: {final_acc:.2f}%")
         print(f"Runtime: {runtime:.2f} seconds")
         print(f"Results saved to {out_dir}")

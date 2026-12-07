@@ -3,6 +3,7 @@ import sys
 import subprocess
 import json
 import argparse
+from uuid import uuid4
 import numpy as np
 
 def main():
@@ -16,7 +17,7 @@ def main():
     sigmas = [float(s.strip()) for s in args.sigmas.split(',')]
     C = 1.0
     
-    base_dir = os.path.join("results", "stage6", "multiseed")
+    base_dir = os.path.join("results", "stage7", "runs", f"multiseed_{uuid4().hex}")
     os.makedirs(base_dir, exist_ok=True)
     
     all_summaries = []

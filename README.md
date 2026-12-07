@@ -1,7 +1,13 @@
 # Differentially Private Federated Learning (DP-FL) on CIFAR-10
 
+## Stage 7 research development (December 2026)
+
+The `research-v2` branch contains ongoing correctness and methodology improvements. Historical results below describe the original implementation, not fresh Stage 7 measurements. Default research runs use deterministic randomness and report accountant estimates, not transcript-wide privacy guarantees. Private checkpoint resume is disabled. Optional `--secure-rng` requires a compatible torchcsprng installation and has not yet been validated end to end. New private and non-private runs use matched default SGD momentum (0.0); historical private runs used 0.9. Raw private training loss and accuracy are no longer released.
+
+See [Privacy model and limitations](docs/PRIVACY_MODEL.md) for the conditional accounting argument and outstanding acceptance gates. New federated runs default to a unique directory under `results/stage7/runs/`; an explicit `--output-dir` must be new or empty. Grid, ablation and multiseed launchers also create unique Stage 7 sweep directories. Historical result paths remain unchanged. Run-local profiling is stored under `profiling/timings.jsonl` within the experiment directory in research mode. The raw-data diagnostic probe and its `validation.json` artifact are no longer generated; synthetic gradient checks remain in the test suite. The legacy `total_dp_steps` field retains its maximum-per-client meaning; use `max_client_dp_steps` and `sum_client_dp_steps` for explicit semantics. See [Stage 7 development review](docs/STAGE7_DEVELOPMENT_REVIEW.md) for verification evidence and closure requirements.
+
 ## Project overview
-A research implementation of federated learning with Rényi Differential Privacy (RDP) on CIFAR-10. This project evaluates how Differential Privacy (via Opacus) impacts model convergence in a highly non-IID federated environment orchestrated by Flower (`flwr`). 
+A research implementation of federated learning with Rényi Differential Privacy (RDP) on CIFAR-10. This project evaluates how Differential Privacy (via Opacus) impacts model convergence in a highly non-IID federated environment orchestrated by Flower (`flwr`).
 
 ## Research question
 How severely does the strict bound of Differential Privacy degrade the classification accuracy of a CNN under highly heterogeneous (non-IID) federated client distributions? How do variations in noise injection (σ) and clipping norm (C) shift this privacy-utility tradeoff?
@@ -75,7 +81,7 @@ CIFAR-10 (50,000 training, 10,000 test images across 10 classes) is partitioned 
 - **Partition Artifacts**: Saves parameter-specific validation JSON and histogram plots (`results/stage1/split_validation_{mode}_alpha{alpha}.json` and `results/stage1/client_class_distribution_{mode}_alpha{alpha}.png`).
 - **Verified Partition Properties (5 clients, full CIFAR-10, seed 42)**:
   - **α = 0.1 (High Skew)**: Client sample sizes `[12944, 10514, 11934, 9029, 5579]`; heterogeneity metric (mean class standard deviation across clients) = `1699.28`. Clients hold highly concentrated, disjoint class distributions.
-  - **α = 10.0 (Near-IID)**: Client sample sizes `[8856, 10009, 10553, 10399, 10183]`; heterogeneity metric = `236.88`. Clients hold approximately balanced representations of all 10 classes. 
+  - **α = 10.0 (Near-IID)**: Client sample sizes `[8856, 10009, 10553, 10399, 10183]`; heterogeneity metric = `236.88`. Clients hold approximately balanced representations of all 10 classes.
 
 ## Running the centralized baseline
 ```bash

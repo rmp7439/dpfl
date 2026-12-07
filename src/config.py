@@ -11,6 +11,7 @@ SUBSET_CONFIG = {
     "local_epochs": 1,
     "fed_lr": 0.01,
     "fed_optimizer": "SGD",
+    "fed_momentum": 0.0,       # Shared by FedAvg and DP-FedAvg
     
     # Data Split (Dirichlet)
     "alpha": 0.1,
@@ -43,6 +44,7 @@ FULL_CONFIG = {
     "local_epochs": 1,         # 1 local epoch per round
     "fed_lr": 0.05,            # Higher LR for SGD to converge faster
     "fed_optimizer": "SGD",
+    "fed_momentum": 0.0,       # Shared by FedAvg and DP-FedAvg
     
     # Data Split (Dirichlet)
     "alpha": 0.1,
