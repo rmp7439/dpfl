@@ -29,4 +29,3 @@ def get_model_hash(parameters_or_net: Union[nn.Module, List[np.ndarray], fl.comm
         for arr in fl.common.parameters_to_ndarrays(parameters_or_net):
             hasher.update(np.ascontiguousarray(arr).tobytes())
     return hasher.hexdigest()
-
