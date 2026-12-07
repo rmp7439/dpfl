@@ -651,6 +651,9 @@ def main():
         round_stats = []
         fit_metrics = history.metrics_distributed_fit.get("client_stats", [])
         
+        if len(acc_history) != num_rounds or len(fit_metrics) != num_rounds:
+            raise RuntimeError("Incomplete round history; refusing to report a privacy bound.")
+
         for r_idx, acc in enumerate(acc_history):
             round_num = r_idx + 1
             stats_str = None
@@ -660,15 +663,17 @@ def main():
                     break
                     
             if not stats_str:
-                # If flwr simulation history is missing client_stats, attempt to recover from checkpoint
-                chk_path = f"results/checkpoints/round_{round_num}_stats.json"
-                if os.path.exists(chk_path):
-                    with open(chk_path, "r") as f:
-                        client_stats = json.load(f)
-                else:
-                    continue
+                # Never recover privacy records from a shared or potentially stale directory.
+                raise RuntimeError(
+                    f"Missing privacy accounting statistics for round {round_num}; "
+                    "refusing to report an incomplete privacy bound."
+                )
             else:
                 client_stats = json.loads(stats_str)
+            expected_ids = {str(i) for i in range(num_clients)}
+            reported_ids = [str(stat["client_id"]) for stat in client_stats]
+            if len(reported_ids) != num_clients or set(reported_ids) != expected_ids:
+                raise RuntimeError(f"Invalid privacy accounting client records in round {round_num}.")
             round_epsilons = {}
             
             for c_stat in client_stats:
