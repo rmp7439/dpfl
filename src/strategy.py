@@ -46,7 +46,7 @@ def fit_metrics_aggregation_fn(results: List[Tuple[int, Dict[str, fl.common.Scal
     total_examples = sum([num_examples for num_examples, _ in results])
     weighted_loss = sum([num_examples * m.get("train_loss", 0.0) for num_examples, m in results])
     avg_train_loss = weighted_loss / total_examples if total_examples > 0 else 0.0
-    
+
     return {"client_stats": json.dumps(client_stats), "train_loss": avg_train_loss}
 
 class CheckpointingFedAvg(fl.server.strategy.FedAvg):
@@ -57,16 +57,16 @@ class CheckpointingFedAvg(fl.server.strategy.FedAvg):
         self.run_config = run_config or {}
         self.participation_history = []
         self.last_aggregated_parameters = None
-        
+
     def aggregate_fit(self, server_round: int, results, failures):
         expected_clients = self.run_config.get("num_clients", 5)
-        
+
         if failures:
             raise RuntimeError(f"Round {server_round} failed: {len(failures)} client(s) failed. Exiting to maintain exact client participation.")
-            
+
         if len(results) != expected_clients:
             raise RuntimeError(f"Round {server_round} failed: expected {expected_clients} clients, but got {len(results)}.")
-            
+
         # Stabilize aggregation order: sort results deterministically by numeric client ID
         def get_numeric_cid(res_tuple):
             _, fit_res = res_tuple
@@ -82,7 +82,7 @@ class CheckpointingFedAvg(fl.server.strategy.FedAvg):
 
         expected_cids = [str(i) for i in range(expected_clients)]
         received_cids = [str(fit_res.metrics["client_id"]) for _, fit_res in results if "client_id" in fit_res.metrics]
-                
+
         self.participation_history.append({
             "round": server_round,
             "expected_clients": expected_cids,
@@ -90,12 +90,12 @@ class CheckpointingFedAvg(fl.server.strategy.FedAvg):
             "num_success": len(results),
             "num_failures": len(failures) if failures else 0
         })
-                
+
         if set(received_cids) != set(expected_cids):
             raise RuntimeError(f"Round {server_round} failed: expected client IDs {set(expected_cids)}, got {set(received_cids)}")
 
         aggregated_parameters, aggregated_metrics = super().aggregate_fit(server_round, results, failures)
-        
+
         if aggregated_parameters is not None:
             self.last_aggregated_parameters = aggregated_parameters
             save_round_checkpoint(
@@ -104,5 +104,3 @@ class CheckpointingFedAvg(fl.server.strategy.FedAvg):
             )
 
         return aggregated_parameters, aggregated_metrics
-
-
