@@ -31,6 +31,8 @@ import warnings
 from src.privacy import validate_privacy_history, create_privacy_engine, read_rdp_steps
 from src.optimizers import build_local_optimizer
 from src.client import FlowerClient
+from src.artifacts import reserve_run_directory
+from functools import partial
 from src.evaluation import get_evaluate_fn
 from src.checkpoint import load_checkpoint_weights
 from src.strategy import CheckpointingFedAvg, fit_metrics_aggregation_fn, get_on_fit_config_fn
@@ -140,7 +142,12 @@ def main():
     
     from copy import deepcopy
     run_config = deepcopy(FULL_CONFIG if args.full else SUBSET_CONFIG)
-    run_config["out_dir"] = args.output_dir or ("results/stage4" if args.enable_dp else "results/stage3")
+    try:
+        run_config["out_dir"] = reserve_run_directory(args.output_dir, use_dp=args.enable_dp, seed=args.seed)
+    except FileExistsError as exc:
+        parser.error(str(exc))
+    run_config["profile_dir"] = None if args.secure_rng else run_config["out_dir"]
+    print(f"Experiment directory: {run_config['out_dir']}")
     run_config["seed"] = args.seed
     run_config["secure_rng"] = args.secure_rng
     run_config["verbose"] = args.verbose
@@ -221,7 +228,7 @@ def main():
         min_fit_clients=num_clients,
         min_available_clients=num_clients,
         accept_failures=False,
-        fit_metrics_aggregation_fn=fit_metrics_aggregation_fn,
+        fit_metrics_aggregation_fn=partial(fit_metrics_aggregation_fn, out_dir=run_config["profile_dir"]),
         evaluate_fn=get_evaluate_fn(GLOBAL_TESTSET, device, run_config),
         on_fit_config_fn=get_on_fit_config_fn(run_config),
         initial_parameters=initial_parameters,
@@ -282,7 +289,7 @@ def main():
 
     if not USE_DP:
         # Persistence for Stage 3
-        out_dir = args.output_dir or os.path.join("results", "stage3")
+        out_dir = run_config["out_dir"]
         os.makedirs(out_dir, exist_ok=True)
         prefix = f"federation_{mode}"
         
@@ -409,7 +416,7 @@ def main():
         final_best_alpha = round_stats[-1]["best_alpha"] if round_stats else 0
         total_steps = max(client_cumulative_steps.values()) if client_cumulative_steps else 0
         max_sample_rate = max([round_stats[-1]["client_details"][cid]["sample_rate"] for cid in client_cumulative_steps if cid in round_stats[-1]["client_details"]]) if round_stats else 0
-        out_dir = args.output_dir or "results/stage4"
+        out_dir = run_config["out_dir"]
         os.makedirs(out_dir, exist_ok=True)
         prefix = f"dp_{mode}"
         
@@ -423,7 +430,9 @@ def main():
             "C": run_config.get("max_grad_norm", 1.0),
             "delta": 1e-5,
             "sample_rate": max_sample_rate,
-            "total_dp_steps": total_steps,
+            "total_dp_steps": total_steps,  # Legacy compatibility: maximum per client
+            "max_client_dp_steps": total_steps,
+            "sum_client_dp_steps": sum(client_cumulative_steps.values()),
             "batch_size": run_config.get("batch_size", 32),
             "local_epochs": run_config.get("local_epochs", 1),
             "optimizer": run_config.get("fed_optimizer", "SGD"),
