@@ -17,3 +17,7 @@ wandb/
 a.txt
 .venv_wsl/
 .venv_uv/
+
+# Local Stage 7 experiment outputs; archive selected evidence explicitly.
+/results/stage7/
+/results/checkpoints_test/
