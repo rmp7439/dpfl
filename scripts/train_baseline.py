@@ -51,7 +51,7 @@ def get_data(subset_size=None):
         
     return trainset, testset
 
-def train(model, device, train_loader, optimizer, epoch):
+def train(model, device, train_loader, optimizer, epoch, *, report_metrics=True):
     model.train()
     criterion = nn.CrossEntropyLoss()
     total_loss = 0
@@ -65,14 +65,18 @@ def train(model, device, train_loader, optimizer, epoch):
         loss.backward()
         optimizer.step()
         
-        total_loss += loss.item()
-        pred = output.argmax(dim=1, keepdim=True)
-        correct += pred.eq(target.view_as(pred)).sum().item()
-        
+        if report_metrics:
+            total_loss += loss.item()
+            pred = output.argmax(dim=1, keepdim=True)
+            correct += pred.eq(target.view_as(pred)).sum().item()
+
+    if not report_metrics:
+        return None, None
     avg_loss = total_loss / len(train_loader)
     acc = 100. * correct / len(train_loader.dataset)
     print(f"Train Epoch: {epoch} \tLoss: {avg_loss:.6f}\tAccuracy: {acc:.2f}%")
     return avg_loss, acc
+
 
 def test(model, device, test_loader):
     model.eval()
