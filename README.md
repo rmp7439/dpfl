@@ -10,13 +10,13 @@ See [Privacy model and limitations](docs/PRIVACY_MODEL.md) for the conditional a
 A research implementation of federated learning with Rényi Differential Privacy (RDP) on CIFAR-10. This project evaluates how Differential Privacy (via Opacus) impacts model convergence in a highly non-IID federated environment orchestrated by Flower (`flwr`). 
 
 ## Research question
-How severely does the strict bound of Differential Privacy degrade the classification accuracy of a CNN under highly heterogeneous (non-IID) federated client distributions? How do variations in noise injection ($\sigma$) and clipping norm ($C$) shift this privacy-utility tradeoff?
+How severely does the strict bound of Differential Privacy degrade the classification accuracy of a CNN under highly heterogeneous (non-IID) federated client distributions? How do variations in noise injection (σ) and clipping norm (C) shift this privacy-utility tradeoff?
 
 ## Key contributions
 - Dirichlet non-IID client partitioning to simulate realistic data skew.
 - Integration of Opacus DP-SGD with Flower federated training.
 - Empirical mapping of the privacy-utility tradeoff across a comprehensive grid of hyperparameter configurations.
-- Alpha ablation study investigating the interaction between data heterogeneity (Dirichlet $\alpha \in \{0.1, 10.0\}$) and Differential Privacy noise scale on CNN convergence.
+- Alpha ablation study investigating the interaction between data heterogeneity (Dirichlet α ∈ {0.1, 10.0}) and Differential Privacy noise scale on CNN convergence.
 - Parallel composition privacy accounting extracting empirical dataloader sample rates.
 
 ## Architecture
@@ -35,7 +35,7 @@ How severely does the strict bound of Differential Privacy degrade the classific
 - **Batch size**: 64
 - **Federated Optimizer**: SGD, learning rate = 0.05
 - **Centralized Optimizer**: Adam, learning rate = 0.001
-- **Dirichlet $\alpha$**: 0.1 (unless ablated)
+- **Dirichlet α**: 0.1 (unless ablated)
 - **Seed**: 42 (42, 43, 44 for multi-seed replication)
 
 ## Repository structure
@@ -80,8 +80,8 @@ CIFAR-10 (50,000 training, 10,000 test images across 10 classes) is partitioned 
 - **CLI Configuration**: `src/data.py` accepts `--alpha` (float, default: `0.1`), `--num-clients` (int, default: 5 for full, 3 for subset), `--seed` (default: 42), and `--full` (or subset mode).
 - **Partition Artifacts**: Saves parameter-specific validation JSON and histogram plots (`results/stage1/split_validation_{mode}_alpha{alpha}.json` and `results/stage1/client_class_distribution_{mode}_alpha{alpha}.png`).
 - **Verified Partition Properties (5 clients, full CIFAR-10, seed 42)**:
-  - **$\alpha=0.1$ (High Skew)**: Client sample sizes `[12944, 10514, 11934, 9029, 5579]`; heterogeneity metric (mean class standard deviation across clients) = `1699.28`. Clients hold highly concentrated, disjoint class distributions.
-  - **$\alpha=10.0$ (Near-IID)**: Client sample sizes `[8856, 10009, 10553, 10399, 10183]`; heterogeneity metric = `236.88`. Clients hold approximately balanced representations of all 10 classes. 
+  - **α = 0.1 (High Skew)**: Client sample sizes `[12944, 10514, 11934, 9029, 5579]`; heterogeneity metric (mean class standard deviation across clients) = `1699.28`. Clients hold highly concentrated, disjoint class distributions.
+  - **α = 10.0 (Near-IID)**: Client sample sizes `[8856, 10009, 10553, 10399, 10183]`; heterogeneity metric = `236.88`. Clients hold approximately balanced representations of all 10 classes. 
 
 ## Running the centralized baseline
 ```bash
@@ -117,7 +117,7 @@ For validation runs on small data subsets, append `--subset`.
 
 The pipeline enforces strict publication standards:
 - **Dimensions**: All figures are sized to single-column standard width of 3.5 inches (canvas preserves exact dimensions without distortion).
-- **Formats**: Triple-format export for every figure: standalone PDF (`.pdf`), high-resolution raster PNG (`.png`, verified $\ge 300$ DPI), and native LaTeX PGF (`.pgf`).
+- **Formats**: Triple-format export for every figure: standalone PDF (`.pdf`), high-resolution raster PNG (`.png`, verified ≥ 300 DPI), and native LaTeX PGF (`.pgf`).
 - **Engine Verification**: Checks for a working `pdflatex` installation via `check_latex_toolchain()`, outputting `LaTeX engine verified: ...`. In environments without a local TeX binary, `FallbackLatexManager` provides font metric estimation for PGF generation.
 - **Atomic Staging**: Figures are rendered in an isolated temporary staging directory before atomic deployment.
 
@@ -127,35 +127,35 @@ Privacy is accounted via **Rényi Differential Privacy (RDP)**:
 2. The number of physical DP steps performed by each client is recorded for each communication round.
 3. RDP is composed sequentially across the DP steps performed by each client.
 4. Because the Dirichlet partition creates disjoint client datasets, privacy composes in parallel across clients.
-5. The global privacy guarantee is defined by the maximum client-level $\varepsilon$, evaluated at $\delta = 1e-5$.
+5. The global privacy guarantee is defined by the maximum client-level ε, evaluated at δ = 1e-5.
 
-*Note: Clipping norm $C$ strictly bounds per-sample gradient sensitivity, and Opacus scales injected Gaussian noise according to $C$ and $\sigma$. The privacy analysis uses Opacus RDP accounting with Poisson-sampled batches (`make_private` default) and the loader's sample rate q = 1/len(loader). The reported global bound takes the maximum per-client $\varepsilon$ assuming parallel composition across disjoint partitions and post-processing aggregation; while numerical values match Opacus accountant recomputations, these modeling assumptions have not undergone external human review.*
+*Note: Clipping norm C strictly bounds per-sample gradient sensitivity, and Opacus scales injected Gaussian noise according to C and σ. The privacy analysis uses Opacus RDP accounting with Poisson-sampled batches (`make_private` default) and the loader's sample rate q = 1/len(loader). The reported global bound takes the maximum per-client ε assuming parallel composition across disjoint partitions and post-processing aggregation; while numerical values match Opacus accountant recomputations, these modeling assumptions have not undergone external human review.*
 
 ## Results summary
 - **Stage 2 Centralized Baseline**: 74.87% (Adam, lr=0.001; empirical baseline relative to target).
-- **Stage 3 Non-private FedAvg**: 47.38% (15 rounds, $\alpha=0.1$, FedAvg control).
-- **Stage 4 DP-FL Reference (15 rounds, $\sigma=1.0, C=1.0$)**: 26.11%, $\varepsilon=2.6974$ (best: 27.29% at round 14).
-- **Stage 5 Grid (Strongest Privacy)**: 30.57%, $\varepsilon=0.9117$ ($\sigma=2.0, C=0.1$).
-- **Stage 5 Grid (Best Accuracy)**: 36.49%, $\varepsilon=19.0778$ ($\sigma=0.5, C=1.0$).
+- **Stage 3 Non-private FedAvg**: 47.38% (15 rounds, α = 0.1, FedAvg control).
+- **Stage 4 DP-FL Reference (15 rounds, σ = 1.0, C = 1.0)**: 26.11%, ε = 2.6974 (best: 27.29% at round 14).
+- **Stage 5 Grid (Strongest Privacy)**: 30.57%, ε = 0.9117 (σ = 2.0, C = 0.1).
+- **Stage 5 Grid (Best Accuracy)**: 36.49%, ε = 19.0778 (σ = 0.5, C = 1.0).
 - **Stage 6 15-Round Reference Runs**:
-  - $\alpha=10.0, \sigma=1.0$ (seed 42): 31.51%, $\varepsilon=2.0691$
-  - $\alpha=0.1, \sigma=1.0$ (seed 42): 24.41%, $\varepsilon=2.6974$
-  - $\alpha=10.0, \sigma=2.0$ (seed 44*): 15.26%, $\varepsilon=0.7271$ (*non-like-for-like comparison: seed 44 used due to Ray IPC worker crash on seed 42)
-  - $\alpha=0.1, \sigma=2.0$ (seed 42): 13.79% (best: 18.95%), $\varepsilon=0.9117$
-- **Stage 6 Multi-Seed Robustness Grid ($N=3$, seeds 42, 43, 44, 3 rounds)**:
-  - $\alpha=0.1, \sigma=1.0$: $18.66\% \pm 0.93\%$, $\varepsilon=1.5171 \pm 0.0215$
-  - $\alpha=0.1, \sigma=2.0$: $10.96\% \pm 1.07\%$, $\varepsilon=0.3712 \pm 0.0301$
-  - $\alpha=10.0, \sigma=1.0$: $17.88\% \pm 2.36\%$, $\varepsilon=1.2354 \pm 0.0214$
-  - $\alpha=10.0, \sigma=2.0$: $9.77\% \pm 0.69\%$, $\varepsilon=0.3073 \pm 0.0133$
+  - α = 10.0, σ = 1.0 (seed 42): 31.51%, ε = 2.0691
+  - α = 0.1, σ = 1.0 (seed 42): 24.41%, ε = 2.6974
+  - α = 10.0, σ = 2.0 (seed 44*): 15.26%, ε = 0.7271 (*non-like-for-like comparison: seed 44 used due to Ray IPC worker crash on seed 42)
+  - α = 0.1, σ = 2.0 (seed 42): 13.79% (best: 18.95%), ε = 0.9117
+- **Stage 6 Multi-Seed Robustness Grid (N = 3, seeds 42, 43, 44, 3 rounds)**:
+  - α = 0.1, σ = 1.0: 18.66% ± 0.93%, ε = 1.5171 ± 0.0215
+  - α = 0.1, σ = 2.0: 10.96% ± 1.07%, ε = 0.3712 ± 0.0301
+  - α = 10.0, σ = 1.0: 17.88% ± 2.36%, ε = 1.2354 ± 0.0214
+  - α = 10.0, σ = 2.0: 9.77% ± 0.69%, ε = 0.3073 ± 0.0133
 
-*(All multi-seed uncertainty values reported in documentation denote sample standard deviation with Bessel's correction, $s$ with $\text{ddof}=1$; the automated storage files `aggregate.csv` and `aggregate.json` record population standard deviation with $\text{ddof}=0$; complete tabular details and side-by-side reconciliation are documented in [`results/stage6/STAGE6_SUMMARY.md`](results/stage6/STAGE6_SUMMARY.md)).*
+*(All multi-seed uncertainty values reported in documentation denote sample standard deviation with Bessel's correction, s with ddof = 1; the automated storage files `aggregate.csv` and `aggregate.json` record population standard deviation with ddof = 0; complete tabular details and side-by-side reconciliation are documented in [`results/stage6/STAGE6_SUMMARY.md`](results/stage6/STAGE6_SUMMARY.md)).*
 
 ## Reproducibility architecture and baseline verification
 
 ### Random seed derivation and client isolation
 In `scripts/run_federated.py`:
 - `main()` seeds Python `random`, NumPy, and PyTorch (`torch.manual_seed`, `torch.cuda.manual_seed_all`) using `args.seed`.
-- `derive_seed(base_seed, client_id, server_round)` derives a stable, process-independent integer seed in $[0, 2^{31}-1]$ from `f"{base_seed}:{client_id}:{server_round}"` using SHA-256.
+- `derive_seed(base_seed, client_id, server_round)` derives a stable, process-independent integer seed in [0, 2³¹-1] from `f"{base_seed}:{client_id}:{server_round}"` using SHA-256.
 - Each client `fit()` invocation reseeds `random`, `np.random`, and `torch`, creating an isolated `torch.Generator` passed to data loader shuffling and Opacus `make_private(..., noise_generator=gen)`.
 - The initial global model is deterministically initialized with `args.seed` and passed as `initial_parameters` (or restored from checkpoint when resuming).
 - In `CheckpointingFedAvg.aggregate_fit()`, incoming client results are sorted deterministically by numeric client ID before federated averaging.
@@ -181,24 +181,24 @@ All documented experimental stages in the repository (Stage 2 baseline, Stage 3 
 
 ## Stage 6 Multi-Seed Robustness and Heterogeneity Analysis
 
-### Three-Round Multi-Seed Evaluation ($N=3$, seeds 42, 43, 44)
+### Three-Round Multi-Seed Evaluation (N = 3, seeds 42, 43, 44)
 Across the 12 three-round multi-seed runs:
-- At $\sigma=1.0$: $\alpha=0.1$ achieved mean accuracy $18.66\% \pm 0.93\%$ ($s$, $\text{ddof}=1$), while $\alpha=10.0$ achieved $17.88\% \pm 2.36\%$.
-- At $\sigma=2.0$: $\alpha=0.1$ achieved mean accuracy $10.96\% \pm 1.07\%$, while $\alpha=10.0$ achieved $9.77\% \pm 0.69\%$.
-- **Statistical Interpretation**: In these 3-round experiments, the observed accuracy differences between $\alpha=0.1$ and $\alpha=10.0$ are within approximately one standard deviation ($\pm 2.36\%$ and $\pm 1.07\%$) and actually exhibit slightly higher sample means for $\alpha=0.1$. These data do not support a statistically established $\alpha$ effect or heterogeneity penalty at 3 rounds. No claim of statistical significance or statistical confidence is made.
+- At σ = 1.0: α = 0.1 achieved mean accuracy 18.66% ± 0.93% (s, ddof = 1), while α = 10.0 achieved 17.88% ± 2.36%.
+- At σ = 2.0: α = 0.1 achieved mean accuracy 10.96% ± 1.07%, while α = 10.0 achieved 9.77% ± 0.69%.
+- **Statistical Interpretation**: In these 3-round experiments, the observed accuracy differences between α = 0.1 and α = 10.0 are within approximately one standard deviation (± 2.36% and ± 1.07%) and actually exhibit slightly higher sample means for α = 0.1. These data do not support a statistically established α effect or heterogeneity penalty at 3 rounds. No claim of statistical significance or statistical confidence is made.
 
 ### 15-Round Reference Runs
-- **$\sigma=1.0$ Comparison**: At 15 rounds, seed 42 produced $24.41\%$ for $\alpha=0.1$ and $31.51\%$ for $\alpha=10.0$. This is an empirical observation from a single random seed (seed 42), not a general result.
-- **$\sigma=2.0$ Comparison**: At 15 rounds, the $\alpha=10.0$ run used seed 44 ($15.26\%$) while the $\alpha=0.1$ run used seed 42 ($13.79\%$). Because the seed 42 run for $\alpha=10.0$ encountered a Ray IPC worker crash and required replacement with seed 44, this represents a non-like-for-like seed comparison. The utility difference cannot be attributed to data heterogeneity alone.
-- **Physical DP Step Counts and Parallel Composition**: In our run summary artifacts, the top-level metric `total_dp_steps` records the maximum physical steps executed by any single client ($\max_k T_k$, belonging to the largest local partition), whereas the global privacy guarantee under parallel composition is governed by the worst-case privacy expenditure ($\varepsilon_{\text{global}} = \max_k \varepsilon_k$, belonging to the smallest local partition due to its higher sampling rate $q$). Specifically:
-  - For $\alpha=0.1$, the largest client (Client 0, 12,944 samples, $q=0.00493$) executed the maximum $\max_k T_k = 3,045$ steps ($\varepsilon_0 = 1.6808$), while the smallest client (Client 4, 5,579 samples, $q=0.01136$) executed $T_4 = 1,320$ steps but incurred the worst-case privacy bound $\varepsilon_{\text{global}} = \varepsilon_4 = 2.6974$ (minimizing order $\approx 6.9$).
-  - For $\alpha=10.0$, the largest client (Client 2, 10,553 samples, $q=0.00606$) executed the maximum $\max_k T_k = 2,475$ steps ($\varepsilon_2 = 1.8797$), while the smallest client (Client 0, 8,856 samples, $q=0.00719$) executed $T_0 = 2,085$ steps but incurred the worst-case privacy bound $\varepsilon_{\text{global}} = \varepsilon_0 = 2.0691$ (minimizing order $\approx 8.3$).
+- **σ = 1.0 Comparison**: At 15 rounds, seed 42 produced 24.41% for α = 0.1 and 31.51% for α = 10.0. This is an empirical observation from a single random seed (seed 42), not a general result.
+- **σ = 2.0 Comparison**: At 15 rounds, the α = 10.0 run used seed 44 (15.26%) while the α = 0.1 run used seed 42 (13.79%). Because the seed 42 run for α = 10.0 encountered a Ray IPC worker crash and required replacement with seed 44, this represents a non-like-for-like seed comparison. The utility difference cannot be attributed to data heterogeneity alone.
+- **Physical DP Step Counts and Parallel Composition**: In our run summary artifacts, the top-level metric `total_dp_steps` records the maximum physical steps executed by any single client (maxₖ Tₖ, belonging to the largest local partition), whereas the global privacy guarantee under parallel composition is governed by the worst-case privacy expenditure (ε_global = maxₖ εₖ, belonging to the smallest local partition due to its higher sampling rate q). Specifically:
+  - For α = 0.1, the largest client (Client 0, 12,944 samples, q = 0.00493) executed the maximum maxₖ Tₖ = 3,045 steps (ε₀ = 1.6808), while the smallest client (Client 4, 5,579 samples, q = 0.01136) executed T₄ = 1,320 steps but incurred the worst-case privacy bound ε_global = ε₄ = 2.6974 (minimizing order ≈ 6.9).
+  - For α = 10.0, the largest client (Client 2, 10,553 samples, q = 0.00606) executed the maximum maxₖ Tₖ = 2,475 steps (ε₂ = 1.8797), while the smallest client (Client 0, 8,856 samples, q = 0.00719) executed T₀ = 2,085 steps but incurred the worst-case privacy bound ε_global = ε₀ = 2.0691 (minimizing order ≈ 8.3).
 
-#### Per-Client Accounting Breakdown ($\sigma=1.0, C=1.0, \text{seed}=42, 15\text{ rounds}$)
+#### Per-Client Accounting Breakdown (σ = 1.0, C = 1.0, seed = 42, 15 rounds)
 
-**Configuration 1: Highly Heterogeneous ($\alpha=0.1$)**
+**Configuration 1: Highly Heterogeneous (α = 0.1)**
 
-| Client ID | Samples ($n_k$) | Sample Rate ($q_k$) | DP Steps ($T_k$) | Epsilon ($\varepsilon_k$) | Rényi Order ($\alpha_{\text{RDP}}$) |
+| Client ID | Samples (nₖ) | Sample Rate (qₖ) | DP Steps (Tₖ) | Epsilon (εₖ) | Rényi Order (α_RDP) |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | 0 | 12,944 | 0.00493 | 3,045 | 1.6808 | 9.4 |
 | 1 | 10,514 | 0.00606 | 2,475 | 1.8797 | 8.8 |
@@ -206,11 +206,11 @@ Across the 12 three-round multi-seed runs:
 | 3 | 9,029 | 0.00704 | 2,130 | 2.0442 | 8.4 |
 | 4 | 5,579 | 0.01136 | 1,320 | 2.6974 | 6.9 |
 
-*Note: Per-client metrics are recorded directly in the run summary artifact (`client_details`). Global privacy is determined by Client 4 ($\varepsilon_{\text{global}} = 2.6974$), while summary `total_dp_steps` records Client 0 ($T=3,045$).*
+*Note: Per-client metrics are recorded directly in the run summary artifact (`client_details`). Global privacy is determined by Client 4 (ε_global = 2.6974), while summary `total_dp_steps` records Client 0 (T = 3,045).*
 
-**Configuration 2: Near-IID ($\alpha=10.0$)**
+**Configuration 2: Near-IID (α = 10.0)**
 
-| Client ID | Samples ($n_k$) | Sample Rate ($q_k$) | DP Steps ($T_k$) | Epsilon ($\varepsilon_k$) | Rényi Order ($\alpha_{\text{RDP}}$) |
+| Client ID | Samples (nₖ) | Sample Rate (qₖ) | DP Steps (Tₖ) | Epsilon (εₖ) | Rényi Order (α_RDP) |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | 0 | 8,856 | 0.00719 | 2,085 | 2.0691 | 8.3 |
 | 1 | 10,009 | 0.00637 | 2,355 | 1.9323 | 8.7 |
@@ -218,7 +218,7 @@ Across the 12 three-round multi-seed runs:
 | 3 | 10,399 | 0.00613 | 2,445 | 1.8925 | 8.8 |
 | 4 | 10,183 | 0.00625 | 2,400 | 1.9120 | 8.7 |
 
-*Note: Per-client metrics are recorded directly in the run summary artifact (`client_details`). Global privacy is determined by Client 0 ($\varepsilon_{\text{global}} = 2.0691$), while summary `total_dp_steps` records Client 2 ($T=2,475$).*
+*Note: Per-client metrics are recorded directly in the run summary artifact (`client_details`). Global privacy is determined by Client 0 (ε_global = 2.0691), while summary `total_dp_steps` records Client 2 (T = 2,475).*
 
 **Google Colab Environment Notes:**
 If executing in cloud GPU environments like Google Colab:
@@ -232,9 +232,9 @@ Ray Virtual Client Engine support on native Windows is highly limited and prone 
 ## Test suite
 The repository includes an automated test suite validating the entire pipeline:
 - **Reproducibility integration** (`tests/test_reproducibility.py`): Validates identical-seed determinism (matching model hashes, layer weights, epsilons, DP steps) and verifies parameter divergence under differing seeds.
-- **Figure publication standards** (`tests/test_figures.py`): Verifies single-column 3.5-inch width, $\ge 300$ DPI PNG resolution, PGF export, and smoke-tests genuine `pdflatex` compilation.
+- **Figure publication standards** (`tests/test_figures.py`): Verifies single-column 3.5-inch width, ≥ 300 DPI PNG resolution, PGF export, and smoke-tests genuine `pdflatex` compilation.
 - **Baseline output isolation and reproducibility** (`tests/test_baseline.py`): Tests tagged output paths (`--tag rerun`), artifact checksum verification, and exact 30-epoch trajectory matching against reference.
-- **Dirichlet partitioning** (`tests/test_data.py`): Validates partition completeness, seeded determinism, alpha heterogeneity ordering ($\text{heterogeneity}(\alpha=10.0) < \text{heterogeneity}(\alpha=0.1)$), schema validation, and CLI argument validation.
+- **Dirichlet partitioning** (`tests/test_data.py`): Validates partition completeness, seeded determinism, alpha heterogeneity ordering (heterogeneity(α = 10.0) < heterogeneity(α = 0.1)), schema validation, and CLI argument validation.
 - **Privacy accounting and Opacus DP-SGD** (`tests/test_accounting.py`, `tests/test_privacy.py`): Verifies RDP per-step calculation, optimal Rényi order minimization, and privacy conversion.
 - **Federated orchestration** (`tests/test_federated.py`): Validates `CheckpointingFedAvg` client participation tracking, deterministic client sorting, and checkpointing.
 
