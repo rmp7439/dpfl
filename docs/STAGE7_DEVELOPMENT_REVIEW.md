@@ -45,3 +45,24 @@ All three clients completed each round. DP steps per round: 15, 9, 9. These are 
 
 ## Next acceptance check
 Run the full current test suite and fresh two-round private/non-private smoke experiments in distinct unused output directories. Then repeat the private experiment with the same seed in another unused directory, and compare summaries and checkpoint weights. Do not interpret matching accuracy alone as exact reproducibility. Do not overwrite historical artifacts or merge to main yet.
+
+## Fresh Stage 7 reproducibility evidence (2026-12-07, 08:41–08:44 IST)
+User supplied complete summary.json contents from three fresh two-round private subset runs after the module extractions, with SGD momentum 0.0, 3 clients, 1000 training samples, 200 test samples, batch size 32, sigma=1, C=1, alpha=0.1 and deterministic research RNG.
+
+| Run | Seed | Accuracy trajectory (%) | Epsilon estimate | Runtime (s) |
+| --- | ---: | --- | ---: | ---: |
+| repro_A | 42 | 13.5, 13.5 | 4.442962601652252 | 19.2708 |
+| repro_B | 42 | 13.5, 13.5 | 4.442962601652252 | 18.0190 |
+| repro_C | 43 | 6.5, 7.0 | 4.696513893070338 | 18.3686 |
+
+A and B initial hash: 00c43041ea88aeae6062c53a51a03a08e6ced7c38624c6cab9f84770086177f3
+
+A and B final hash: 98a07732ea2c5feba2ffb8d38b12bb4fc4f717b4e4bddd4d2638505484cdefcb
+
+C initial hash: 3f269f49a0401293b0f9c9032383bb2c7de05abc1d8bc05e725d9431efab2fec
+
+C final hash: 5e5860eabc1e9d4cc1b7faf5d0a848344c58f01b9765264fd4052b368f454b6a
+
+A/B per-client cumulative steps: 30,18,18; C: 30,20,16. All clients participated in every round without failures. Same-seed client details and accuracy histories match, and all three summaries suppress raw training metrics. Summary-level reproducibility check passes. Direct checkpoint array comparison, fresh non-private smoke validation after final extraction, and explicit confirmation of the 101-test suite remain outstanding. These results do not establish secure randomness, full-scale reproducibility or transcript-wide DP. Different seeds also change the subset and partition, so this is not an isolated optimizer-seed ablation.
+
+Note: total_dp_steps in the current summary represents the maximum cumulative client steps (30), not the sum across clients (66 in each of these three runs). The separate client_details records are authoritative for interpreting individual step counts. Rename or clarify the aggregate field in a future schema revision.
