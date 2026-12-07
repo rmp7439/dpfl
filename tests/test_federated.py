@@ -3,6 +3,7 @@ import os
 import unittest
 import json
 import io
+import tempfile
 from contextlib import redirect_stdout
 import torch
 from torch.utils.data import DataLoader, TensorDataset
@@ -178,8 +179,10 @@ class TestFederatedPipeline(unittest.TestCase):
         from scripts.run_federated import CheckpointingFedAvg
         from flwr.common import FitRes, Status, Code, ndarrays_to_parameters
         
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         strategy = CheckpointingFedAvg(
-            run_config={"num_clients": 3, "out_dir": "results/checkpoints_test"},
+            run_config={"num_clients": 3, "out_dir": tmp.name},
             min_fit_clients=3,
             min_available_clients=3
         )
