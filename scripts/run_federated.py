@@ -28,6 +28,41 @@ from src.data import dirichlet_split
 from opacus.accountants.analysis.rdp import compute_rdp, get_privacy_spent
 import hashlib
 
+def validate_privacy_history(acc_history, fit_metrics, num_rounds, num_clients):
+    """Validate complete accounting records before calculating any privacy bound."""
+    if len(acc_history) != num_rounds or len(fit_metrics) != num_rounds:
+        raise RuntimeError("Incomplete round history; refusing to report a privacy bound.")
+    expected_rounds = set(range(1, num_rounds + 1))
+    if {r for r, _ in fit_metrics} != expected_rounds:
+        raise RuntimeError("Missing or duplicate privacy accounting rounds.")
+    expected_ids = {str(i) for i in range(num_clients)}
+    records = {}
+    for round_num, payload in fit_metrics:
+        if not payload:
+            raise RuntimeError(f"Missing privacy accounting statistics for round {round_num}.")
+        try:
+            stats = json.loads(payload)
+            if not isinstance(stats, list):
+                raise ValueError("Expected list of client records")
+            ids = [str(stat["client_id"]) for stat in stats]
+            if len(ids) != num_clients or set(ids) != expected_ids:
+                raise ValueError("Missing, duplicate or unexpected client")
+            for stat in stats:
+                q = float(stat["sample_rate"])
+                sigma = float(stat["sigma"])
+                steps = stat["dp_steps"]
+                if not math.isfinite(q) or not 0 < q <= 1:
+                    raise ValueError("Invalid sampling rate")
+                if not math.isfinite(sigma) or sigma <= 0:
+                    raise ValueError("Invalid noise multiplier")
+                if type(steps) is not int or steps <= 0:
+                    raise ValueError("Invalid DP step count")
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
+            raise RuntimeError(f"Invalid privacy accounting records in round {round_num}.") from exc
+        records[round_num] = stats
+    return records
+
+
 def derive_seed(base_seed: int, client_id: Union[int, str], server_round: int) -> int:
     """
     Derives a stable, process-independent integer seed in [0, 2**31 - 1]
@@ -651,29 +686,11 @@ def main():
         round_stats = []
         fit_metrics = history.metrics_distributed_fit.get("client_stats", [])
         
-        if len(acc_history) != num_rounds or len(fit_metrics) != num_rounds:
-            raise RuntimeError("Incomplete round history; refusing to report a privacy bound.")
+        validated_records = validate_privacy_history(acc_history, fit_metrics, num_rounds, num_clients)
 
         for r_idx, acc in enumerate(acc_history):
             round_num = r_idx + 1
-            stats_str = None
-            for r, s in fit_metrics:
-                if r == round_num:
-                    stats_str = s
-                    break
-                    
-            if not stats_str:
-                # Never recover privacy records from a shared or potentially stale directory.
-                raise RuntimeError(
-                    f"Missing privacy accounting statistics for round {round_num}; "
-                    "refusing to report an incomplete privacy bound."
-                )
-            else:
-                client_stats = json.loads(stats_str)
-            expected_ids = {str(i) for i in range(num_clients)}
-            reported_ids = [str(stat["client_id"]) for stat in client_stats]
-            if len(reported_ids) != num_clients or set(reported_ids) != expected_ids:
-                raise RuntimeError(f"Invalid privacy accounting client records in round {round_num}.")
+            client_stats = validated_records[round_num]
             round_epsilons = {}
             
             for c_stat in client_stats:
