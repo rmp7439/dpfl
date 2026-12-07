@@ -64,5 +64,3 @@ def read_rdp_steps(accountant, expected_sample_rate, expected_sigma):
             raise RuntimeError("Invalid recorded DP step count.")
         total_steps += steps
     return total_steps
-
-
