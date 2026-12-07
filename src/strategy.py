@@ -1,8 +1,8 @@
 """Federated aggregation, participation validation and round checkpointing."""
-import os
 import json
 from typing import Dict, List, Tuple
 from src.checkpoint import save_round_checkpoint
+from src.artifacts import append_profile
 import flwr as fl
 
 
@@ -17,7 +17,7 @@ def get_on_fit_config_fn(run_config: Dict):
         return cfg
     return fit_config
 
-def fit_metrics_aggregation_fn(results: List[Tuple[int, Dict[str, fl.common.Scalar]]]) -> Dict[str, fl.common.Scalar]:
+def fit_metrics_aggregation_fn(results: List[Tuple[int, Dict[str, fl.common.Scalar]]], *, out_dir=None) -> Dict[str, fl.common.Scalar]:
     if not results or not results[0][1].get("client_id"):
         return {}
     results = sorted(results, key=lambda r: int(r[1].get("client_id", 0)))
@@ -38,10 +38,8 @@ def fit_metrics_aggregation_fn(results: List[Tuple[int, Dict[str, fl.common.Scal
             "train_time": m.get("train_time", 0),
             "fit_total_time": m.get("fit_total_time", 0)
         })
-    os.makedirs("results/profiling", exist_ok=True)
-    with open("results/profiling/timings.jsonl", "a") as f:
-        f.write(json.dumps({"type": "fit_metrics", "timings": round_timings}) + "\n")
-        
+    append_profile(out_dir, {"type": "fit_metrics", "timings": round_timings})
+
     if any(m.get("dp_steps", 0) > 0 for _, m in results):
         return {"client_stats": json.dumps(client_stats)}
 
