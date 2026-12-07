@@ -2,7 +2,7 @@
 import os
 import json
 from typing import Dict, List, Tuple
-import numpy as np
+from src.checkpoint import save_round_checkpoint
 import flwr as fl
 
 
@@ -100,25 +100,11 @@ class CheckpointingFedAvg(fl.server.strategy.FedAvg):
         
         if aggregated_parameters is not None:
             self.last_aggregated_parameters = aggregated_parameters
-            ndarrays = fl.common.parameters_to_ndarrays(aggregated_parameters)
-            out_dir = self.run_config.get("out_dir", "results/checkpoints")
-            ckpt_dir = os.path.join(out_dir, "checkpoints")
-            os.makedirs(ckpt_dir, exist_ok=True)
-            np.savez(os.path.join(ckpt_dir, f"round_{server_round}.npz"), *ndarrays)
-            
-            client_stats = []
-            for _, fit_res in results:
-                client_stats.append({
-                    "client_id": fit_res.metrics.get("client_id", ""),
-                    "sample_rate": fit_res.metrics.get("sample_rate", 0),
-                    "dp_steps": fit_res.metrics.get("dp_steps", 0),
-                    "sigma": fit_res.metrics.get("sigma", 0),
-                    "C": fit_res.metrics.get("C", 0)
-                })
-            with open(os.path.join(ckpt_dir, f"round_{server_round}_stats.json"), "w") as f:
-                json.dump(client_stats, f)
-            # Accounting records belong exclusively to this run's checkpoint directory.
-                
+            save_round_checkpoint(
+                self.run_config.get("out_dir", "results/checkpoints"),
+                server_round, aggregated_parameters, results,
+            )
+
         return aggregated_parameters, aggregated_metrics
 
 
