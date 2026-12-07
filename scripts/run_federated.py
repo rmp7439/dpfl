@@ -27,6 +27,8 @@ from scripts.train_baseline import get_data, train, test
 from src.data import dirichlet_split
 from opacus.accountants.analysis.rdp import compute_rdp, get_privacy_spent
 import hashlib
+import logging
+import warnings
 
 def validate_privacy_history(acc_history, fit_metrics, num_rounds, num_clients):
     """Validate complete accounting records before calculating any privacy bound."""
@@ -63,10 +65,35 @@ def validate_privacy_history(acc_history, fit_metrics, num_rounds, num_clients):
     return records
 
 
-def create_privacy_engine(secure_mode=False):
+class KnownFlowerWarningFilter(logging.Filter):
+    def filter(self, record):
+        return not (
+            record.levelno == logging.WARNING
+            and "DEPRECATED FEATURE" in record.getMessage()
+            and "start_simulation()" in record.getMessage()
+        )
+
+
+def configure_console_logging(verbose=False):
+    """Reduce known noise, retaining unexpected warnings and errors."""
+    logger = logging.getLogger("flwr")
+    logger.propagate = False
+    if not verbose:
+        logger.addFilter(KnownFlowerWarningFilter())
+    else:
+        for item in list(logger.filters):
+            if isinstance(item, KnownFlowerWarningFilter):
+                logger.removeFilter(item)
+
+
+def create_privacy_engine(secure_mode=False, *, verbose=False):
     """Never silently downgrade a requested secure execution."""
     from opacus import PrivacyEngine
-    return PrivacyEngine(accountant="rdp", secure_mode=secure_mode)
+    if secure_mode or verbose:
+        return PrivacyEngine(accountant="rdp", secure_mode=secure_mode)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=r"Secure RNG turned off\..*", category=UserWarning, module=r"opacus\.privacy_engine")
+        return PrivacyEngine(accountant="rdp", secure_mode=False)
 
 
 def read_rdp_steps(accountant, expected_sample_rate, expected_sigma):
@@ -209,7 +236,7 @@ class FlowerClient(fl.client.NumPyClient):
             warnings.filterwarnings("ignore", message="Full backward hook is firing when gradients are computed with respect to module outputs since no inputs require gradients.*")
             
             secure_mode = self.run_config.get("secure_rng", False)
-            privacy_engine = create_privacy_engine(secure_mode)
+            privacy_engine = create_privacy_engine(secure_mode, verbose=self.run_config.get("verbose", False))
             noise_kwargs = {} if secure_mode else {"noise_generator": gen}
             self.net, optimizer, train_loader = privacy_engine.make_private(
                 module=self.net,
@@ -502,7 +529,9 @@ def main():
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .npz or directory to resume from")
     parser.add_argument("--secure-rng", action="store_true", help="Require Opacus secure randomness (requires torchcsprng)")
     parser.add_argument("--momentum", type=float, default=None, help="Shared SGD momentum for both private and non-private runs")
+    parser.add_argument("--verbose", action="store_true", help="Show known dependency warnings")
     args = parser.parse_args()
+    configure_console_logging(args.verbose)
     if args.momentum is not None and (not math.isfinite(args.momentum) or not 0 <= args.momentum < 1):
         parser.error("--momentum must be in [0, 1)")
     if args.secure_rng and not args.enable_dp:
@@ -524,6 +553,9 @@ def main():
     run_config["out_dir"] = args.output_dir or ("results/stage4" if args.enable_dp else "results/stage3")
     run_config["seed"] = args.seed
     run_config["secure_rng"] = args.secure_rng
+    run_config["verbose"] = args.verbose
+    if args.enable_dp and not args.secure_rng:
+        print("NOTICE: deterministic research mode; epsilon is an accountant estimate only.")
     if args.momentum is not None:
         run_config["fed_momentum"] = args.momentum
         
