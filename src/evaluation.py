@@ -1,6 +1,5 @@
 """Server-side evaluation of federated model parameters."""
-import os
-import json
+from src.artifacts import append_profile
 from typing import Dict
 import torch
 import flwr as fl
@@ -27,10 +26,8 @@ def get_evaluate_fn(testset, device, run_config):
         loss, acc = test(net, device, test_loader)
         
         eval_time = time.time() - start_eval
-        os.makedirs("results/profiling", exist_ok=True)
-        with open("results/profiling/timings.jsonl", "a") as f:
-            f.write(json.dumps({"type": "evaluate_metrics", "timings": [eval_time]}) + "\n")
-            
+        append_profile(run_config.get("profile_dir"), {"type": "evaluate_metrics", "timings": [eval_time]})
+
         return float(loss), {"accuracy": acc}
     return evaluate
 
