@@ -209,14 +209,10 @@ class FlowerClient(fl.client.NumPyClient):
             # Re-align generator to start cleanly for training epochs
             gen.manual_seed(client_seed)
             train_start = time.time()
-            total_loss = 0.0
             for epoch in range(1, local_epochs + 1):
-                epoch_loss, _ = train(self.net, self.device, train_loader, optimizer, epoch)
-                total_loss += epoch_loss
+                train(self.net, self.device, train_loader, optimizer, epoch, report_metrics=False)
             train_time = time.time() - train_start
-            
-            avg_train_loss = total_loss / local_epochs if local_epochs > 0 else 0.0
-                
+
             epsilon = privacy_engine.accountant.get_epsilon(delta=1e-5)
             print(f"[Client {self.cid}] Opacus Accountant Epsilon: {epsilon:.4f}")
             
@@ -242,8 +238,7 @@ class FlowerClient(fl.client.NumPyClient):
                 "setup_time": self.setup_time,
                 "dp_setup_time": dp_setup_time,
                 "train_time": train_time,
-                "fit_total_time": time.time() - start_fit,
-                "train_loss": avg_train_loss
+                "fit_total_time": time.time() - start_fit
             }
             self.net = self.net._module
         else:
@@ -328,8 +323,7 @@ def fit_metrics_aggregation_fn(results: List[Tuple[int, Dict[str, fl.common.Scal
             "sample_rate": m.get("sample_rate", 0),
             "dp_steps": m.get("dp_steps", 0),
             "sigma": m.get("sigma", 0),
-            "C": m.get("C", 0),
-            "train_loss": m.get("train_loss", 0.0)
+            "C": m.get("C", 0)
         })
         round_timings.append({
             "client_id": m["client_id"],
@@ -342,6 +336,9 @@ def fit_metrics_aggregation_fn(results: List[Tuple[int, Dict[str, fl.common.Scal
     with open("results/profiling/timings.jsonl", "a") as f:
         f.write(json.dumps({"type": "fit_metrics", "timings": round_timings}) + "\n")
         
+    if any(m.get("dp_steps", 0) > 0 for _, m in results):
+        return {"client_stats": json.dumps(client_stats)}
+
     total_examples = sum([num_examples for num_examples, _ in results])
     weighted_loss = sum([num_examples * m.get("train_loss", 0.0) for num_examples, m in results])
     avg_train_loss = weighted_loss / total_examples if total_examples > 0 else 0.0
@@ -435,8 +432,7 @@ class CheckpointingFedAvg(fl.server.strategy.FedAvg):
                     "sample_rate": fit_res.metrics.get("sample_rate", 0),
                     "dp_steps": fit_res.metrics.get("dp_steps", 0),
                     "sigma": fit_res.metrics.get("sigma", 0),
-                    "C": fit_res.metrics.get("C", 0),
-                    "train_loss": fit_res.metrics.get("train_loss", 0.0)
+                    "C": fit_res.metrics.get("C", 0)
                 })
             with open(os.path.join(ckpt_dir, f"round_{server_round}_stats.json"), "w") as f:
                 json.dump(client_stats, f)
@@ -609,7 +605,7 @@ def main():
         final_acc = acc_history[-1] if acc_history else 0.0
         
     train_loss_history = []
-    if history.metrics_distributed_fit and "train_loss" in history.metrics_distributed_fit:
+    if not USE_DP and history.metrics_distributed_fit and "train_loss" in history.metrics_distributed_fit:
         train_loss_history = [loss for r, loss in history.metrics_distributed_fit["train_loss"] if r > 0]
         
     final_model_hash = None
@@ -736,7 +732,7 @@ def main():
                 "global_epsilon": worst_eps,
                 "best_alpha": worst_alpha,
                 "test_acc": acc,
-                "train_loss": train_loss_history[r_idx] if r_idx < len(train_loss_history) else 0.0,
+                "train_loss": None,
                 "worst_client": worst_client,
                 "client_details": round_epsilons
             })
@@ -773,6 +769,7 @@ def main():
             "per_round_train_loss": train_loss_history,
             "final_test_accuracy": final_acc,
             "best_test_accuracy": max(acc_history) if acc_history else 0.0,
+            "training_metrics_released": False,
             "epsilon": final_epsilon,
             "best_alpha": final_best_alpha,
             "initial_model_hash": initial_model_hash,
