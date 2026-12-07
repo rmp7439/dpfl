@@ -10,6 +10,7 @@ import json
 import csv
 import argparse
 import datetime
+from uuid import uuid4
 from scripts.validate_artifact import validate_artifact
 
 
@@ -26,7 +27,7 @@ def main():
 
     mode = "subset_validation" if args.subset else "full_15_rounds"
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    grid_dir = os.path.join("results", "stage5", f"{mode}_fixed_{timestamp}")
+    grid_dir = os.path.join("results", "stage7", "runs", f"grid_{mode}_{timestamp}_{uuid4().hex}")
     base_out_dir = os.path.join(grid_dir, "per_run")
 
     os.makedirs(base_out_dir, exist_ok=True)
@@ -56,8 +57,6 @@ def main():
             output_dir = os.path.join(base_out_dir, f"sigma_{s}_C_{c}")
             os.makedirs(output_dir, exist_ok=True)
             summary_path = os.path.join(output_dir, "summary.json")
-            if os.path.exists(summary_path):
-                os.remove(summary_path)
 
             cmd = [
                 sys.executable, os.path.join(os.path.dirname(__file__), "run_federated.py"),
@@ -82,7 +81,7 @@ def main():
                     "sigma": s,
                     "C": c,
                     "number_of_communication_rounds": 15,
-                    "num_clients": 5,
+                    "num_clients": 3 if args.subset else 5,
                     "alpha": 0.1,
                     "seed": args.seed,
                     "delta": 1e-5
