@@ -86,6 +86,22 @@ def read_rdp_steps(accountant, expected_sample_rate, expected_sigma):
     return total_steps
 
 
+def build_local_optimizer(model, run_config, use_dp):
+    """Use the same optimizer settings in private and non-private training."""
+    lr = float(run_config.get("dp_lr" if use_dp else "fed_lr", 0.01))
+    name = run_config.get("fed_optimizer", "SGD")
+    momentum = float(run_config.get("fed_momentum", 0.0))
+    if not math.isfinite(lr) or lr <= 0:
+        raise ValueError("Learning rate must be finite and positive.")
+    if not math.isfinite(momentum) or not 0 <= momentum < 1:
+        raise ValueError("SGD momentum must be in [0, 1).")
+    if name == "SGD":
+        return optim.SGD(model.parameters(), lr=lr, momentum=momentum)
+    if name == "Adam":
+        return optim.Adam(model.parameters(), lr=lr)
+    raise ValueError(f"Unsupported local optimizer: {name}")
+
+
 def derive_seed(base_seed: int, client_id: Union[int, str], server_round: int) -> int:
     """
     Derives a stable, process-independent integer seed in [0, 2**31 - 1]
@@ -185,12 +201,7 @@ class FlowerClient(fl.client.NumPyClient):
         
         if self.use_dp:
             dp_setup_start = time.time()
-            lr = self.run_config.get("dp_lr", 0.01)
-            opt_name = self.run_config.get("fed_optimizer", "SGD")
-            if opt_name == "SGD":
-                optimizer = optim.SGD(self.net.parameters(), lr=lr, momentum=0.9)
-            else:
-                optimizer = optim.Adam(self.net.parameters(), lr=lr)
+            optimizer = build_local_optimizer(self.net, self.run_config, True)
             
             from opacus import PrivacyEngine
             import warnings
@@ -275,12 +286,7 @@ class FlowerClient(fl.client.NumPyClient):
             }
             self.net = self.net._module
         else:
-            lr = self.run_config.get("fed_lr", 0.01)
-            opt_name = self.run_config.get("fed_optimizer", "SGD")
-            if opt_name == "SGD":
-                optimizer = optim.SGD(self.net.parameters(), lr=lr)
-            else:
-                optimizer = optim.Adam(self.net.parameters(), lr=lr)
+            optimizer = build_local_optimizer(self.net, self.run_config, False)
                 
             train_start = time.time()
             total_loss = 0.0
@@ -495,7 +501,10 @@ def main():
     parser.add_argument("--output-dir", type=str, default=None, help="Output directory for results")
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .npz or directory to resume from")
     parser.add_argument("--secure-rng", action="store_true", help="Require Opacus secure randomness (requires torchcsprng)")
+    parser.add_argument("--momentum", type=float, default=None, help="Shared SGD momentum for both private and non-private runs")
     args = parser.parse_args()
+    if args.momentum is not None and (not math.isfinite(args.momentum) or not 0 <= args.momentum < 1):
+        parser.error("--momentum must be in [0, 1)")
     if args.secure_rng and not args.enable_dp:
         parser.error("--secure-rng requires --enable-dp")
 
@@ -515,6 +524,8 @@ def main():
     run_config["out_dir"] = args.output_dir or ("results/stage4" if args.enable_dp else "results/stage3")
     run_config["seed"] = args.seed
     run_config["secure_rng"] = args.secure_rng
+    if args.momentum is not None:
+        run_config["fed_momentum"] = args.momentum
         
     if args.sigma is not None:
         run_config["noise_multiplier"] = args.sigma
@@ -674,6 +685,7 @@ def main():
             "batch_size": run_config.get("batch_size", 32),
             "local_epochs": run_config.get("local_epochs", 1),
             "optimizer": run_config.get("fed_optimizer", "SGD"),
+            "momentum": run_config.get("fed_momentum", 0.0) if run_config.get("fed_optimizer", "SGD") == "SGD" else None,
             "learning_rate": run_config.get("fed_lr", 0.01),
             "number_of_communication_rounds": num_rounds,
             "samples_per_client": {k: len(v) for k, v in CLIENT_INDICES.items()},
@@ -802,6 +814,7 @@ def main():
             "batch_size": run_config.get("batch_size", 32),
             "local_epochs": run_config.get("local_epochs", 1),
             "optimizer": run_config.get("fed_optimizer", "SGD"),
+            "momentum": run_config.get("fed_momentum", 0.0) if run_config.get("fed_optimizer", "SGD") == "SGD" else None,
             "learning_rate": run_config.get("dp_lr", 0.01),
             "model": "SimpleCNN",
             "device": str(device),
