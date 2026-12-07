@@ -31,6 +31,8 @@ import warnings
 from src.privacy import validate_privacy_history, create_privacy_engine, read_rdp_steps
 from src.optimizers import build_local_optimizer
 from src.client import FlowerClient
+from src.evaluation import get_evaluate_fn
+from src.checkpoint import load_checkpoint_weights
 from src.strategy import CheckpointingFedAvg, fit_metrics_aggregation_fn, get_on_fit_config_fn
 from src.reproducibility import derive_seed, get_model_hash
 
@@ -94,31 +96,6 @@ def client_fn_factory(run_config):
         return client.to_client()
     return client_fn
 
-
-def get_evaluate_fn(testset, device, run_config):
-    """Return an evaluation function for server-side evaluation."""
-    def evaluate(
-        server_round: int,
-        parameters: fl.common.NDArrays,
-        config: Dict[str, fl.common.Scalar],
-    ):
-        import time
-        start_eval = time.time()
-        net = SimpleCNN().to(device)
-        params_dict = zip(net.state_dict().keys(), parameters)
-        state_dict = {k: torch.tensor(v) for k, v in params_dict}
-        net.load_state_dict(state_dict, strict=True)
-        
-        test_loader = DataLoader(testset, batch_size=run_config.get("batch_size", 32), shuffle=False)
-        loss, acc = test(net, device, test_loader)
-        
-        eval_time = time.time() - start_eval
-        os.makedirs("results/profiling", exist_ok=True)
-        with open("results/profiling/timings.jsonl", "a") as f:
-            f.write(json.dumps({"type": "evaluate_metrics", "timings": [eval_time]}) + "\n")
-            
-        return float(loss), {"accuracy": acc}
-    return evaluate
 
 def load_baseline_result(mode, seed):
     baseline_path = os.path.join("results", "stage2", f"baseline_{mode}_seed{seed}.json")
@@ -225,16 +202,7 @@ def main():
     initial_parameters = None
     initial_model_hash = None
     if getattr(args, "resume", None):
-        ckpt_path = args.resume
-        if os.path.isdir(ckpt_path):
-            npz_files = [f for f in os.listdir(ckpt_path) if f.startswith("round_") and f.endswith(".npz")]
-            if not npz_files:
-                raise FileNotFoundError(f"No round_*.npz checkpoints found in {ckpt_path}")
-            npz_files.sort(key=lambda x: int(x.split("_")[1].split(".")[0]))
-            ckpt_path = os.path.join(ckpt_path, npz_files[-1])
-        print(f"Resuming from checkpoint: {ckpt_path}")
-        ckpt_data = np.load(ckpt_path)
-        initial_ndarrays = [ckpt_data[f] for f in ckpt_data.files]
+        initial_ndarrays = load_checkpoint_weights(args.resume)
         initial_parameters = fl.common.ndarrays_to_parameters(initial_ndarrays)
         initial_model_hash = get_model_hash(initial_ndarrays)
     else:
