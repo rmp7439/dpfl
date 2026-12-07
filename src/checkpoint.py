@@ -11,7 +11,7 @@ def save_round_checkpoint(out_dir, server_round, parameters, results):
     ckpt_dir = os.path.join(out_dir, "checkpoints")
     os.makedirs(ckpt_dir, exist_ok=True)
     np.savez(os.path.join(ckpt_dir, f"round_{server_round}.npz"), *ndarrays)
-    
+
     client_stats = []
     for _, fit_res in results:
         client_stats.append({
