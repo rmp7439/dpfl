@@ -8,9 +8,10 @@ def main():
     parser.add_argument("--configs", type=int, default=1, help="Number of hyperparameter configurations")
     parser.add_argument("--seeds", type=int, default=1, help="Number of seeds per configuration")
     parser.add_argument("--clients", type=int, default=5, help="Number of clients per round")
+    parser.add_argument("--timings", default="results/profiling/timings.jsonl", help="Path to a run-local timings.jsonl (default: legacy profiling file)")
     args = parser.parse_args()
 
-    timings_path = "results/profiling/timings.jsonl"
+    timings_path = args.timings
     
     if not os.path.exists(timings_path):
         print(f"Error: Profiling data not found at {timings_path}.")
