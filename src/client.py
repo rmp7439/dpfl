@@ -1,6 +1,4 @@
 """Local client training for private and non-private federated experiments."""
-import os
-import json
 import numpy as np
 import torch
 import flwr as fl
@@ -71,7 +69,6 @@ class FlowerClient(fl.client.NumPyClient):
             dp_setup_start = time.time()
             optimizer = build_local_optimizer(self.net, self.run_config, True)
             
-            from opacus import PrivacyEngine
             import warnings
             
             warnings.filterwarnings("ignore", message="Full backward hook is firing when gradients are computed with respect to module outputs since no inputs require gradients.*")
@@ -92,25 +89,7 @@ class FlowerClient(fl.client.NumPyClient):
             actual_sample_rate = getattr(train_loader, "sample_rate", -1.0)
             expected_steps = len(train_loader) * local_epochs
             
-            grad_sample_valid = False
-            grad_shapes = {}
-            actual_batch_size = None
-            opt_class = type(optimizer).__name__
-            
-            out_dir = self.run_config.get("out_dir", "results/stage4")
-            if not secure_mode and not os.path.exists(os.path.join(out_dir, "validation.json")):
-                batch_x, batch_y = next(iter(train_loader))
-                actual_batch_size = len(batch_x)
-                optimizer.zero_grad()
-                loss = torch.nn.CrossEntropyLoss()(self.net(batch_x.to(self.device)), batch_y.to(self.device))
-                loss.backward()
-                for name, param in self.net.named_parameters():
-                    if param.requires_grad and hasattr(param, "grad_sample"):
-                        grad_sample_valid = True
-                        grad_shapes[name] = list(param.grad_sample.shape)
-                optimizer.zero_grad()
-            
-            # Re-align generator to start cleanly for training epochs
+            # No raw-data diagnostic forward/backward pass in the training path.
             gen.manual_seed(client_seed)
             train_start = time.time()
             for epoch in range(1, local_epochs + 1):
@@ -128,19 +107,6 @@ class FlowerClient(fl.client.NumPyClient):
             epsilon = privacy_engine.accountant.get_epsilon(delta=1e-5)
             print(f"[Client {self.cid}] Opacus Accountant Epsilon: {epsilon:.4f}")
             
-            if not secure_mode and not os.path.exists(os.path.join(out_dir, "validation.json")):
-                os.makedirs(out_dir, exist_ok=True)
-                val_data = {
-                    "grad_sample_present": grad_sample_valid,
-                    "grad_sample_shapes": grad_shapes,
-                    "clipping_C": self.run_config.get("max_grad_norm", 1.0),
-                    "noise_sigma": self.run_config.get("noise_multiplier", 1.0),
-                    "actual_batch_size_probed": actual_batch_size,
-                    "optimizer_class": opt_class
-                }
-                with open(os.path.join(out_dir, "validation.json"), "w") as f:
-                    json.dump(val_data, f, indent=4)
-                    
             metrics = {
                 "client_id": str(self.cid),
                 "sample_rate": float(actual_sample_rate),
