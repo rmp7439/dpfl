@@ -69,6 +69,23 @@ def create_privacy_engine(secure_mode=False):
     return PrivacyEngine(accountant="rdp", secure_mode=secure_mode)
 
 
+def read_rdp_steps(accountant, expected_sample_rate, expected_sigma):
+    """Read actual optimizer steps from RDP history; reject unsupported schedules."""
+    history = accountant.history
+    if not history:
+        raise RuntimeError("No DP optimizer steps recorded by the accountant.")
+    total_steps = 0
+    for sigma, q, steps in history:
+        if not math.isfinite(sigma) or not math.isfinite(q) or sigma <= 0 or not 0 < q <= 1:
+            raise RuntimeError("Invalid RDP accountant history.")
+        if not math.isclose(q, expected_sample_rate, rel_tol=1e-9, abs_tol=0.0) or not math.isclose(sigma, expected_sigma, rel_tol=1e-9, abs_tol=0.0):
+            raise RuntimeError("Variable sampling or noise schedule is not supported by the current round accounting format.")
+        if type(steps) is not int or steps <= 0:
+            raise RuntimeError("Invalid recorded DP step count.")
+        total_steps += steps
+    return total_steps
+
+
 def derive_seed(base_seed: int, client_id: Union[int, str], server_round: int) -> int:
     """
     Derives a stable, process-independent integer seed in [0, 2**31 - 1]
@@ -194,7 +211,7 @@ class FlowerClient(fl.client.NumPyClient):
             dp_setup_time = time.time() - dp_setup_start
             
             actual_sample_rate = getattr(train_loader, "sample_rate", -1.0)
-            actual_steps = len(train_loader)
+            expected_steps = len(train_loader) * local_epochs
             
             grad_sample_valid = False
             grad_shapes = {}
@@ -221,6 +238,14 @@ class FlowerClient(fl.client.NumPyClient):
                 train(self.net, self.device, train_loader, optimizer, epoch, report_metrics=False)
             train_time = time.time() - train_start
 
+            actual_steps = read_rdp_steps(
+                privacy_engine.accountant, actual_sample_rate,
+                self.run_config.get("noise_multiplier", 1.0),
+            )
+            if actual_steps != expected_steps:
+                raise RuntimeError(
+                    f"DP step mismatch: expected {expected_steps}, accountant recorded {actual_steps}."
+                )
             epsilon = privacy_engine.accountant.get_epsilon(delta=1e-5)
             print(f"[Client {self.cid}] Opacus Accountant Epsilon: {epsilon:.4f}")
             
@@ -240,7 +265,7 @@ class FlowerClient(fl.client.NumPyClient):
             metrics = {
                 "client_id": str(self.cid),
                 "sample_rate": float(actual_sample_rate),
-                "dp_steps": int(actual_steps * local_epochs),
+                "dp_steps": actual_steps,
                 "sigma": float(self.run_config.get("noise_multiplier", 1.0)),
                 "C": float(self.run_config.get("max_grad_norm", 1.0)),
                 "setup_time": self.setup_time,
