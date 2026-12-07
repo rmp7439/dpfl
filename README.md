@@ -1,5 +1,11 @@
 # Differentially Private Federated Learning (DP-FL) on CIFAR-10
 
+## Stage 7 research development (December 2026)
+
+The `research-v2` branch contains ongoing correctness and methodology improvements. Historical results below describe the original implementation, not fresh Stage 7 measurements. Default research runs use deterministic randomness and report accountant estimates, not transcript-wide privacy guarantees. Private checkpoint resume is disabled. Optional `--secure-rng` requires a compatible torchcsprng installation and has not yet been validated end to end. New private and non-private runs use matched default SGD momentum (0.0); historical private runs used 0.9. Raw private training loss and accuracy are no longer released.
+
+See [Privacy model and limitations](docs/PRIVACY_MODEL.md) for the conditional accounting argument and outstanding acceptance gates. Use a fresh output directory for every new run to preserve historical artifacts.
+
 ## Project overview
 A research implementation of federated learning with Rényi Differential Privacy (RDP) on CIFAR-10. This project evaluates how Differential Privacy (via Opacus) impacts model convergence in a highly non-IID federated environment orchestrated by Flower (`flwr`). 
 
