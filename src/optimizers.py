@@ -17,5 +17,3 @@ def build_local_optimizer(model, run_config, use_dp):
     if name == "Adam":
         return optim.Adam(model.parameters(), lr=lr)
     raise ValueError(f"Unsupported local optimizer: {name}")
-
-
