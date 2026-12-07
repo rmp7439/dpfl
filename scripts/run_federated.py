@@ -5,7 +5,6 @@ project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if project_root not in sys.path: sys.path.insert(0, project_root)
 import torch
 import torch.nn as nn
-import torch.optim as optim
 from torch.utils.data import DataLoader
 import flwr as fl
 from flwr.common import Context
@@ -26,11 +25,12 @@ from src.model import SimpleCNN
 from scripts.train_baseline import get_data, train, test
 from src.data import dirichlet_split
 from opacus.accountants.analysis.rdp import compute_rdp, get_privacy_spent
-import hashlib
 import logging
 import warnings
 
 from src.privacy import validate_privacy_history, create_privacy_engine, read_rdp_steps
+from src.optimizers import build_local_optimizer
+from src.reproducibility import derive_seed, get_model_hash
 
 
 class KnownFlowerWarningFilter(logging.Filter):
@@ -53,46 +53,6 @@ def configure_console_logging(verbose=False):
             if isinstance(item, KnownFlowerWarningFilter):
                 logger.removeFilter(item)
 
-
-def build_local_optimizer(model, run_config, use_dp):
-    """Use the same optimizer settings in private and non-private training."""
-    lr = float(run_config.get("dp_lr" if use_dp else "fed_lr", 0.01))
-    name = run_config.get("fed_optimizer", "SGD")
-    momentum = float(run_config.get("fed_momentum", 0.0))
-    if not math.isfinite(lr) or lr <= 0:
-        raise ValueError("Learning rate must be finite and positive.")
-    if not math.isfinite(momentum) or not 0 <= momentum < 1:
-        raise ValueError("SGD momentum must be in [0, 1).")
-    if name == "SGD":
-        return optim.SGD(model.parameters(), lr=lr, momentum=momentum)
-    if name == "Adam":
-        return optim.Adam(model.parameters(), lr=lr)
-    raise ValueError(f"Unsupported local optimizer: {name}")
-
-
-def derive_seed(base_seed: int, client_id: Union[int, str], server_round: int) -> int:
-    """
-    Derives a stable, process-independent integer seed in [0, 2**31 - 1]
-    from (base_seed, client_id, server_round) using SHA-256.
-    """
-    key = f"{base_seed}:{client_id}:{server_round}".encode("utf-8")
-    digest = hashlib.sha256(key).digest()
-    return int.from_bytes(digest[:4], byteorder="big") & 0x7FFFFFFF
-
-def get_model_hash(parameters_or_net: Union[nn.Module, List[np.ndarray], fl.common.Parameters]) -> str:
-    """Computes a deterministic SHA-256 hash over model parameters."""
-    hasher = hashlib.sha256()
-    if isinstance(parameters_or_net, nn.Module):
-        for name, param in sorted(parameters_or_net.state_dict().items()):
-            hasher.update(name.encode("utf-8"))
-            hasher.update(param.detach().cpu().numpy().tobytes())
-    elif isinstance(parameters_or_net, list):
-        for arr in parameters_or_net:
-            hasher.update(np.ascontiguousarray(arr).tobytes())
-    elif isinstance(parameters_or_net, fl.common.Parameters):
-        for arr in fl.common.parameters_to_ndarrays(parameters_or_net):
-            hasher.update(np.ascontiguousarray(arr).tobytes())
-    return hasher.hexdigest()
 
 def get_on_fit_config_fn(run_config: Dict):
     def fit_config(server_round: int) -> Dict[str, fl.common.Scalar]:
