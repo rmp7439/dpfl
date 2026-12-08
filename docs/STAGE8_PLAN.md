@@ -31,3 +31,23 @@ Started 2026-12-08 from the merged Stage 7 foundation.
 6. Full-scale evidence and statistical reporting are completed or explicitly marked pending if compute limits prevent them.
 
 No historical artifacts are overwritten. New Stage 8 pilots use explicit results/stage8 paths.
+
+## Implementation and acceptance update — 2026-12-08
+
+User reports successful local regression and smoke testing through controlled partition implementation (130 expected tests). Exact numerical pilot results were not supplied. The automated runner and six additional regression tests were added subsequently and require execution before final engineering acceptance.
+
+- Research-only index fingerprints and partition diagnostics identify matching selections and assignments, not dataset contents. Label total variation and client-size coefficient of variation measure distinct aspects of heterogeneity.
+- Balanced Dirichlet constrains client capacities to differ by at most one; its sequential capped allocation is not an unconstrained Dirichlet draw. Quantity-skew partitioning approximately preserves label proportions with nominal capacity ratios; discrete counts limit exact matching.
+- Pilot profile: three settings (original Dirichlet alpha 0.1, balanced Dirichlet alpha 0.1, quantity ratio 5), seeds 42 and 43, two rounds, epsilon target 4; 6 controls and 6 private runs.
+- Full profile: both Dirichlet modes at alpha 0.1, 0.5, 1 and 10; quantity ratios 1 and 5; seeds 42–44; 15 rounds; targets 2, 4 and 8. 30 controls and 90 private runs, 1800 federation rounds. This expanded matrix is a proposed design, not measured evidence.
+- Runner validates each completed configuration and matched pair, uses isolated directories, and writes plan.json, pairs_partial.json, pairs.json, aggregate.json, aggregate.csv and completion.json. Completion marker is written only after all runs and aggregates succeed. No resume support: retain failed directories for diagnosis and use a new output path.
+- Aggregation reports per-seed paired gaps and sample standard deviations, not confidence intervals or significance claims.
+
+### Final engineering acceptance commands
+
+```powershell
+python -m unittest discover -s tests -p "test_*.py" -v
+python scripts/run_stage8.py --profile pilot --execute --output-dir results/stage8/final_pilot
+```
+
+Expected suite: 136 tests with the historical-artifact skip. Expected pilot: 12 runs, 6 matched pairs, 3 complete groups. Inspect completion.json and aggregate.csv. Full-profile execution is intentionally separate and requires compute planning. Preview with python scripts/run_stage8.py --profile full (no training without --execute). No full-data result or formal transcript privacy claim is made. The privacy limitations inherited from Stage 7 remain active.
