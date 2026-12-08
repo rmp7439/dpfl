@@ -51,3 +51,7 @@ python scripts/run_stage8.py --profile pilot --execute --output-dir results/stag
 ```
 
 Expected suite: 136 tests with the historical-artifact skip. Expected pilot: 12 runs, 6 matched pairs, 3 complete groups. Inspect completion.json and aggregate.csv. Full-profile execution is intentionally separate and requires compute planning. Preview with python scripts/run_stage8.py --profile full (no training without --execute). No full-data result or formal transcript privacy claim is made. The privacy limitations inherited from Stage 7 remain active.
+
+## Pilot acceptance — 2026-12-08
+
+The user supplied the final pilot completion record: status Success, profile pilot, 12 training runs, 6 validated matched pairs, and 3 complete statistical groups. The local working tree was clean, synchronized with origin/research-stage8, and git diff --check origin/main...HEAD produced no warnings. Earlier local testing was reported successful; the final 136-test regression summary was not separately supplied. Numerical aggregate results have not been independently inspected. The engineering milestone is accepted for merge based on the reported testing and successful pilot. Full-data benchmarking (120 runs) and scientific conclusions remain outstanding. No transcript-wide privacy guarantee is claimed.
