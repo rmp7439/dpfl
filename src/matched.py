@@ -3,7 +3,7 @@ import math
 
 MATCH_FIELDS = (
     "dataset_mode", "num_train_samples", "number_of_test_samples",
-    "num_clients", "alpha", "seed", "batch_size", "local_epochs",
+    "num_clients", "alpha", "partition_mode", "quantity_ratio", "seed", "batch_size", "local_epochs",
     "optimizer", "momentum", "learning_rate", "model", "device",
     "number_of_communication_rounds", "train_selection_hash",
     "test_selection_hash", "partition_hash", "initial_model_hash",
@@ -60,6 +60,7 @@ def compare_matched_runs(control, private):
     a, b = control["final_test_accuracy"], private["final_test_accuracy"]
     return {
         "seed": control["seed"], "alpha": control["alpha"],
+        "partition_mode": control["partition_mode"], "quantity_ratio": control["quantity_ratio"],
         "target_epsilon": private.get("target_epsilon"),
         "epsilon": private["epsilon"], "sigma": private["sigma"],
         "control_accuracy": a, "private_accuracy": b,
