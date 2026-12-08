@@ -21,3 +21,4 @@ a.txt
 # Local Stage 7 experiment outputs; archive selected evidence explicitly.
 /results/stage7/
 /results/checkpoints_test/
+/results/stage8/

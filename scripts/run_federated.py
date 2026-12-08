@@ -24,6 +24,7 @@ from src.config import SUBSET_CONFIG, FULL_CONFIG, get_client_resources
 from src.model import SimpleCNN
 from scripts.train_baseline import get_data, train, test
 from src.data import dirichlet_split
+from src.controlled_partition import controlled_split
 from opacus.accountants.analysis.rdp import compute_rdp, get_privacy_spent
 import logging
 import warnings
@@ -32,6 +33,8 @@ from src.privacy import validate_privacy_history, create_privacy_engine, read_rd
 from src.optimizers import build_local_optimizer
 from src.client import FlowerClient
 from src.artifacts import reserve_run_directory
+from src.experiment_identity import experiment_identity, partition_diagnostics
+from src.calibration import RDP_ORDERS, planned_client_schedules, calibrate_noise, estimate_max_epsilon
 from functools import partial
 from src.evaluation import get_evaluate_fn
 from src.checkpoint import load_checkpoint_weights
@@ -112,9 +115,13 @@ def main():
     parser = argparse.ArgumentParser(description="Run Flower Federation")
     parser.add_argument("--full", action="store_true", help="Run on full CIFAR-10 instead of subset")
     parser.add_argument("--enable-dp", action="store_true", help="Enable Opacus DP-SGD (Stage 4/5)")
-    parser.add_argument("--sigma", type=float, help="Noise multiplier (sigma) for DP-SGD")
+    privacy_group = parser.add_mutually_exclusive_group()
+    privacy_group.add_argument("--sigma", type=float, help="Fixed noise multiplier for DP-SGD")
+    privacy_group.add_argument("--target-epsilon", type=float, help="Calibrate shared noise to a conditional final RDP accountant estimate")
     parser.add_argument("--C", type=float, help="Max grad norm (C) for DP-SGD")
     parser.add_argument("--alpha", type=float, help="Dirichlet alpha for non-IID split (default: 0.1)")
+    parser.add_argument("--partition-mode", choices=("dirichlet", "balanced_dirichlet", "quantity_skew"), default="dirichlet")
+    parser.add_argument("--quantity-ratio", type=float, default=1.0, help="Nominal largest/smallest capacity weight for quantity_skew")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument("--rounds", type=int, help="Number of communication rounds (overrides config)")
     parser.add_argument("--output-dir", type=str, default=None, help="Output directory for results")
@@ -124,6 +131,20 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="Show known dependency warnings")
     args = parser.parse_args()
     configure_console_logging(args.verbose)
+    if not math.isfinite(args.quantity_ratio) or args.quantity_ratio < 1 or (args.partition_mode != 'quantity_skew' and args.quantity_ratio != 1):
+        parser.error('--quantity-ratio must be finite, >= 1, and only varied for quantity_skew')
+    if args.partition_mode == 'quantity_skew' and args.alpha is not None:
+        parser.error('--alpha is not applicable to quantity_skew')
+    if args.secure_rng and args.partition_mode != 'dirichlet':
+        parser.error('Controlled partitioning is research-only')
+    if args.target_epsilon is not None and (not args.enable_dp or not math.isfinite(args.target_epsilon) or args.target_epsilon <= 0):
+        parser.error("--target-epsilon requires --enable-dp and a finite positive value")
+    if args.target_epsilon is not None and args.secure_rng:
+        parser.error("Target calibration is research-only: client sizes are not established public metadata.")
+    if args.sigma is not None and (not args.enable_dp or not math.isfinite(args.sigma) or args.sigma <= 0):
+        parser.error("--sigma requires --enable-dp and a finite positive value")
+    if args.C is not None and (not args.enable_dp or not math.isfinite(args.C) or args.C <= 0):
+        parser.error("--C requires --enable-dp and a finite positive value")
     if args.momentum is not None and (not math.isfinite(args.momentum) or not 0 <= args.momentum < 1):
         parser.error("--momentum must be in [0, 1)")
     if args.secure_rng and not args.enable_dp:
@@ -199,7 +220,30 @@ def main():
         
     num_rounds = run_config.get("num_rounds", 2)
         
-    CLIENT_INDICES, _ = dirichlet_split(GLOBAL_TRAINSET, num_clients, alpha)
+    if args.partition_mode == 'dirichlet':
+        CLIENT_INDICES, partition_labels = dirichlet_split(GLOBAL_TRAINSET, num_clients, alpha)
+    else:
+        CLIENT_INDICES, partition_labels = controlled_split(
+            GLOBAL_TRAINSET, num_clients, mode=args.partition_mode, alpha=alpha,
+            quantity_ratio=args.quantity_ratio, seed=args.seed,
+        )
+    research_metadata = {} if args.secure_rng else {
+        **experiment_identity(GLOBAL_TRAINSET, GLOBAL_TESTSET, CLIENT_INDICES),
+        "partition_diagnostics": partition_diagnostics(CLIENT_INDICES, partition_labels),
+    }
+    planned_schedules = None
+    planned_epsilon = None
+    if USE_DP:
+        planned_schedules = planned_client_schedules(
+            {k: len(v) for k, v in CLIENT_INDICES.items()},
+            run_config["batch_size"], num_rounds, run_config["local_epochs"],
+        )
+        if args.target_epsilon is not None:
+            sigma, planned_epsilon = calibrate_noise(planned_schedules, args.target_epsilon)
+            run_config["noise_multiplier"] = sigma
+            print(f"Calibrated shared sigma={sigma:.6f}; planned accountant estimate={planned_epsilon:.6f}")
+        else:
+            planned_epsilon = estimate_max_epsilon(planned_schedules, run_config["noise_multiplier"])
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Selected Device: {device}")
@@ -294,6 +338,7 @@ def main():
         prefix = f"federation_{mode}"
         
         result_data = {
+            **research_metadata,
             "dp_enabled": False,
             "model": "SimpleCNN",
             "seed": args.seed,
@@ -301,7 +346,9 @@ def main():
             "num_train_samples": len(GLOBAL_TRAINSET),
             "number_of_test_samples": len(GLOBAL_TESTSET),
             "num_clients": num_clients,
-            "alpha": alpha,
+            "alpha": alpha if args.partition_mode != "quantity_skew" else None,
+            "partition_mode": args.partition_mode,
+            "quantity_ratio": args.quantity_ratio,
             "batch_size": run_config.get("batch_size", 32),
             "local_epochs": run_config.get("local_epochs", 1),
             "optimizer": run_config.get("fed_optimizer", "SGD"),
@@ -317,6 +364,7 @@ def main():
             "final_model_hash": final_model_hash,
             "secure_rng": False,
             "execution_status": "Success",
+            "runtime_seconds": runtime,
             "device": str(torch.device("cuda" if torch.cuda.is_available() else "cpu")),
             "per_round_participation": strategy.participation_history,
             "timestamp": datetime.datetime.now().isoformat()
@@ -349,7 +397,7 @@ def main():
         
     else:
         # Calculate RDP for Stage 4/5 based on actual client accounting
-        alphas = [1.0 + x / 10.0 for x in range(1, 100)] + list(range(12, 64))
+        alphas = RDP_ORDERS
         
         client_rdp_state = {str(i): np.zeros(len(alphas)) for i in range(num_clients)}
         client_cumulative_steps = {str(i): 0 for i in range(num_clients)}
@@ -369,6 +417,9 @@ def main():
                 q = float(c_stat["sample_rate"])
                 steps = int(c_stat["dp_steps"])
                 sigma = float(c_stat["sigma"])
+                expected_q, expected_steps = planned_schedules[cid]
+                if not math.isclose(q, expected_q, rel_tol=1e-9) or steps != expected_steps // num_rounds or not math.isclose(sigma, run_config["noise_multiplier"], rel_tol=1e-9):
+                    raise RuntimeError(f"Client {cid}: actual DP schedule differs from planned schedule.")
                 
                 rdp_increment = compute_rdp(q=q, noise_multiplier=sigma, steps=steps, orders=alphas)
                 client_rdp_state[cid] += rdp_increment
@@ -414,6 +465,10 @@ def main():
             
         final_epsilon = round_stats[-1]["global_epsilon"] if round_stats else 0
         final_best_alpha = round_stats[-1]["best_alpha"] if round_stats else 0
+        if not math.isclose(final_epsilon, planned_epsilon, rel_tol=1e-8, abs_tol=1e-10):
+            raise RuntimeError("Final accountant estimate does not match planned schedule.")
+        if args.target_epsilon is not None and final_epsilon > args.target_epsilon + 1e-10:
+            raise RuntimeError("Final accountant estimate exceeds target epsilon.")
         total_steps = max(client_cumulative_steps.values()) if client_cumulative_steps else 0
         max_sample_rate = max([round_stats[-1]["client_details"][cid]["sample_rate"] for cid in client_cumulative_steps if cid in round_stats[-1]["client_details"]]) if round_stats else 0
         out_dir = run_config["out_dir"]
@@ -421,11 +476,14 @@ def main():
         prefix = f"dp_{mode}"
         
         result_data = {
+            **research_metadata,
             "dataset_mode": mode,
             "num_train_samples": len(GLOBAL_TRAINSET),
             "number_of_test_samples": len(GLOBAL_TESTSET),
             "num_clients": num_clients,
-            "alpha": alpha,
+            "alpha": alpha if args.partition_mode != "quantity_skew" else None,
+            "partition_mode": args.partition_mode,
+            "quantity_ratio": args.quantity_ratio,
             "sigma": run_config.get("noise_multiplier", 1.0),
             "C": run_config.get("max_grad_norm", 1.0),
             "delta": 1e-5,
@@ -449,6 +507,10 @@ def main():
             "best_test_accuracy": max(acc_history) if acc_history else 0.0,
             "training_metrics_released": False,
             "epsilon": final_epsilon,
+            "dp_enabled": True,
+            "target_epsilon": args.target_epsilon,
+            "planned_epsilon": planned_epsilon,
+            "calibration_mode": "target_epsilon" if args.target_epsilon is not None else "fixed_sigma",
             "best_alpha": final_best_alpha,
             "initial_model_hash": initial_model_hash,
             "final_model_hash": final_model_hash,
