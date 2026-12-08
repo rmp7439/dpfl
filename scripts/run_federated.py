@@ -24,6 +24,7 @@ from src.config import SUBSET_CONFIG, FULL_CONFIG, get_client_resources
 from src.model import SimpleCNN
 from scripts.train_baseline import get_data, train, test
 from src.data import dirichlet_split
+from src.controlled_partition import controlled_split
 from opacus.accountants.analysis.rdp import compute_rdp, get_privacy_spent
 import logging
 import warnings
@@ -119,6 +120,8 @@ def main():
     privacy_group.add_argument("--target-epsilon", type=float, help="Calibrate shared noise to a conditional final RDP accountant estimate")
     parser.add_argument("--C", type=float, help="Max grad norm (C) for DP-SGD")
     parser.add_argument("--alpha", type=float, help="Dirichlet alpha for non-IID split (default: 0.1)")
+    parser.add_argument("--partition-mode", choices=("dirichlet", "balanced_dirichlet", "quantity_skew"), default="dirichlet")
+    parser.add_argument("--quantity-ratio", type=float, default=1.0, help="Nominal largest/smallest capacity weight for quantity_skew")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
     parser.add_argument("--rounds", type=int, help="Number of communication rounds (overrides config)")
     parser.add_argument("--output-dir", type=str, default=None, help="Output directory for results")
@@ -128,6 +131,12 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="Show known dependency warnings")
     args = parser.parse_args()
     configure_console_logging(args.verbose)
+    if not math.isfinite(args.quantity_ratio) or args.quantity_ratio < 1 or (args.partition_mode != 'quantity_skew' and args.quantity_ratio != 1):
+        parser.error('--quantity-ratio must be finite, >= 1, and only varied for quantity_skew')
+    if args.partition_mode == 'quantity_skew' and args.alpha is not None:
+        parser.error('--alpha is not applicable to quantity_skew')
+    if args.secure_rng and args.partition_mode != 'dirichlet':
+        parser.error('Controlled partitioning is research-only')
     if args.target_epsilon is not None and (not args.enable_dp or not math.isfinite(args.target_epsilon) or args.target_epsilon <= 0):
         parser.error("--target-epsilon requires --enable-dp and a finite positive value")
     if args.target_epsilon is not None and args.secure_rng:
@@ -211,7 +220,13 @@ def main():
         
     num_rounds = run_config.get("num_rounds", 2)
         
-    CLIENT_INDICES, partition_labels = dirichlet_split(GLOBAL_TRAINSET, num_clients, alpha)
+    if args.partition_mode == 'dirichlet':
+        CLIENT_INDICES, partition_labels = dirichlet_split(GLOBAL_TRAINSET, num_clients, alpha)
+    else:
+        CLIENT_INDICES, partition_labels = controlled_split(
+            GLOBAL_TRAINSET, num_clients, mode=args.partition_mode, alpha=alpha,
+            quantity_ratio=args.quantity_ratio, seed=args.seed,
+        )
     research_metadata = {} if args.secure_rng else {
         **experiment_identity(GLOBAL_TRAINSET, GLOBAL_TESTSET, CLIENT_INDICES),
         "partition_diagnostics": partition_diagnostics(CLIENT_INDICES, partition_labels),
@@ -331,7 +346,9 @@ def main():
             "num_train_samples": len(GLOBAL_TRAINSET),
             "number_of_test_samples": len(GLOBAL_TESTSET),
             "num_clients": num_clients,
-            "alpha": alpha,
+            "alpha": alpha if args.partition_mode != "quantity_skew" else None,
+            "partition_mode": args.partition_mode,
+            "quantity_ratio": args.quantity_ratio,
             "batch_size": run_config.get("batch_size", 32),
             "local_epochs": run_config.get("local_epochs", 1),
             "optimizer": run_config.get("fed_optimizer", "SGD"),
@@ -464,7 +481,9 @@ def main():
             "num_train_samples": len(GLOBAL_TRAINSET),
             "number_of_test_samples": len(GLOBAL_TESTSET),
             "num_clients": num_clients,
-            "alpha": alpha,
+            "alpha": alpha if args.partition_mode != "quantity_skew" else None,
+            "partition_mode": args.partition_mode,
+            "quantity_ratio": args.quantity_ratio,
             "sigma": run_config.get("noise_multiplier", 1.0),
             "C": run_config.get("max_grad_norm", 1.0),
             "delta": 1e-5,
