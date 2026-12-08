@@ -32,6 +32,7 @@ from src.privacy import validate_privacy_history, create_privacy_engine, read_rd
 from src.optimizers import build_local_optimizer
 from src.client import FlowerClient
 from src.artifacts import reserve_run_directory
+from src.experiment_identity import experiment_identity, partition_diagnostics
 from src.calibration import RDP_ORDERS, planned_client_schedules, calibrate_noise, estimate_max_epsilon
 from functools import partial
 from src.evaluation import get_evaluate_fn
@@ -210,7 +211,11 @@ def main():
         
     num_rounds = run_config.get("num_rounds", 2)
         
-    CLIENT_INDICES, _ = dirichlet_split(GLOBAL_TRAINSET, num_clients, alpha)
+    CLIENT_INDICES, partition_labels = dirichlet_split(GLOBAL_TRAINSET, num_clients, alpha)
+    research_metadata = {} if args.secure_rng else {
+        **experiment_identity(GLOBAL_TRAINSET, GLOBAL_TESTSET, CLIENT_INDICES),
+        "partition_diagnostics": partition_diagnostics(CLIENT_INDICES, partition_labels),
+    }
     planned_schedules = None
     planned_epsilon = None
     if USE_DP:
@@ -318,6 +323,7 @@ def main():
         prefix = f"federation_{mode}"
         
         result_data = {
+            **research_metadata,
             "dp_enabled": False,
             "model": "SimpleCNN",
             "seed": args.seed,
@@ -341,6 +347,7 @@ def main():
             "final_model_hash": final_model_hash,
             "secure_rng": False,
             "execution_status": "Success",
+            "runtime_seconds": runtime,
             "device": str(torch.device("cuda" if torch.cuda.is_available() else "cpu")),
             "per_round_participation": strategy.participation_history,
             "timestamp": datetime.datetime.now().isoformat()
@@ -452,6 +459,7 @@ def main():
         prefix = f"dp_{mode}"
         
         result_data = {
+            **research_metadata,
             "dataset_mode": mode,
             "num_train_samples": len(GLOBAL_TRAINSET),
             "number_of_test_samples": len(GLOBAL_TESTSET),
