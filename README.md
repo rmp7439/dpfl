@@ -1,5 +1,11 @@
 # Differentially Private Federated Learning (DP-FL) on CIFAR-10
 
+## Stage 8 experimental development (December 2026)
+
+Stage 8 introduces conditional target-epsilon calibration, matched FedAvg controls, research-only partition fingerprints and heterogeneity diagnostics, balanced label-skew and quantity-skew partitions, and automated paired experiment reporting. See [Stage 8 protocol and acceptance gates](docs/STAGE8_PLAN.md). These features are research tools for public CIFAR-10 data, not transcript-wide privacy guarantees. Full-scale Stage 8 results have not yet been established.
+
+Preview the experiment plan with `python scripts/run_stage8.py --profile pilot`. Add `--execute --output-dir results/stage8/final_pilot` to execute the pilot in a fresh directory. The full profile is substantially more expensive and requires explicit execution.
+
 ## Stage 7 research development (December 2026)
 
 The `research-v2` branch contains ongoing correctness and methodology improvements. Historical results below describe the original implementation, not fresh Stage 7 measurements. Default research runs use deterministic randomness and report accountant estimates, not transcript-wide privacy guarantees. Private checkpoint resume is disabled. Optional `--secure-rng` requires a compatible torchcsprng installation and has not yet been validated end to end. New private and non-private runs use matched default SGD momentum (0.0); historical private runs used 0.9. Raw private training loss and accuracy are no longer released.
