@@ -14,6 +14,8 @@ How severely does the strict bound of Differential Privacy degrade the classific
 - Parallel composition privacy accounting extracting empirical dataloader sample rates.
 
 ## Architecture
+
+![Static architecture diagram](docs/architecture.svg)
 - **Model**: SimpleCNN with GroupNorm (3 convolutional layers, MaxPool, Dropout, FC layers). BatchNorm is avoided to ensure per-sample gradient independence.
 - **Federated Engine**: Flower (`flwr`) using Ray for virtual client simulation.
 - **Privacy Engine**: Opacus for automated per-sample gradient computation, clipping, and noise injection.
