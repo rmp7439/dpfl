@@ -46,6 +46,8 @@ def write(path, data):
 def train_client(model, dataset, cfg, sigma, seed, device, clipping, prox):
     seed_all(seed)
     local = deepcopy(model).to(device)
+    # Evaluation leaves the global model in eval mode; Opacus validates before wrapping.
+    local.train()
     reference = [p.detach().clone() for p in local.parameters()]
     generator = torch.Generator().manual_seed(seed)
     loader = DataLoader(dataset, batch_size=cfg["batch_size"], shuffle=True, generator=generator)
